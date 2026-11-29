@@ -96,6 +96,10 @@ next to the code, not only in a PR. Also list the carve-out in the register entr
   Open the images, fix regressions and recapture as needed. On a
   Mac, `docs/agents/native_cloud_runtimes.md` is the recipe for real iOS and Android
   frames (`scripts/native_shots.sh <label>`).
+- A review artifact for a user-facing change includes at least one Expo simulator frame
+  (iOS Simulator or Android emulator, whichever is available) showing the real feature, next to
+  the web shots; web-only shots are an incomplete artifact. If no simulator can be loaded,
+  record the blocker and attempts.
 - Provide the user a review artifact for every user-facing change: a clearly labeled
   before/after comparison that shows the affected state and is linked or displayed in
   the completion message (and in the PR description when preparing a PR). A script,
@@ -394,6 +398,8 @@ Floppy is a Django 5.2 app for self-hosted media tracking with Celery workers an
 ## Branch Policy
 - `upstream` (formerly named `dev` in this fork) must be an exact mirror of `FuzzyGrim/Yamtrack:dev`. Never commit to it, target it with a PR, or add fork-only edits. Refresh it only by exact fast-forward/reset to the upstream remote.
 - `latest` is the fork integration branch for day-to-day work and semantic upstream ports. Do not merge or rebase `upstream` into `latest`.
+- Keep the main `app` workspace checked out on `latest`; use separate worktrees for other branches. Preserve uncommitted work before switching branches.
+- Serve `latest` on Django `0.0.0.0:8000` and Expo/Metro port `8081` for local development. Ensure both services use the `latest` checkout and the intended local database.
 - `release` is for versioned release/container publication flow, not the primary integration branch.
 
 ## Upstream Resolution Workflow
@@ -467,6 +473,7 @@ Models/migrations and divergent UI normally require manual adaptation. Provider 
 - `docs/integrations/nuvio-client-guide.md`: what a third-party tracking client implements, with `api.tests.test_nuvio_conformance` as its runnable half.
 - `docs/integrations/flexget.md`: how a download tool (FlexGet's `floppy_list`, or `curl`) reads lists and reports owned media by provider id, with `api.tests.test_fork_media_collection` as its runnable half.
 - `docs/integrations/wetrakr.md`: sending plays, statuses and ratings out to WeTrakr — what is verified, what is only transcribed from its docs, and how to check it against a real account.
+- `docs/integrations/simkl.md`: sending plays out to SIMKL, and which pieces are shared with WeTrakr so the next destination is a description plus an adapter.
 - `docs/integrations/recommendations-api.md`: the recommendations endpoint for media-server plugins, with `api.tests.test_fork_discover.RecommendationsTests` as its runnable half.
 
 
@@ -479,7 +486,7 @@ Models/migrations and divergent UI normally require manual adaptation. Provider 
 - Generate the domain guide: `PYTHONPATH=src uv run --no-sync python -m app.domain_vocabulary`
 - Check the domain guide: `PYTHONPATH=src uv run --no-sync python -m app.domain_vocabulary --check`
 - Regenerate the verified OpenAPI artifact: `SECRET=test-only uv run --no-sync python src/manage.py spectacular --custom-settings api.schema_contract.STATIC_SPECTACULAR_SETTINGS --fail-on-warn --validate --file src/api/contracts/openapi.yaml`
-- Run Celery (two workers in one command, mirrors production):
+- Run Celery (two workers in one command, mirrors production). On macOS first `export OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES`, or a forked worker child that imports `psutil` is killed by the Objective-C runtime ("crashed on child side of fork pre-exec"):
   ```bash
   PYTHONPATH=src uv run --no-sync celery -A config worker --queues interactive --hostname celery-interactive@%h --loglevel DEBUG &
   PYTHONPATH=src uv run --no-sync celery -A config worker --queues celery --beat --scheduler django --hostname celery@%h --loglevel DEBUG
@@ -518,6 +525,9 @@ Models/migrations and divergent UI normally require manual adaptation. Provider 
   `npm run build:ui` and `npm run check:ui`. Commit the regenerated
   `src/static/ui/` files with the source. Never hand-edit hashed bundles or
   claim completion if the verification fails.
+  The merge train may later refresh an approved PR's bundles automatically when
+  `latest` changed them too (`docs/architecture/merge-train-throughput.md`); that
+  does not relax committing verified bundles with your change.
 - Tailwind CLI install (supported): `brew install tailwindcss`.
 - Alternatives: `npm/pnpm/yarn add -D tailwindcss` and run `npx tailwindcss ...`, or download the standalone Tailwind binary and add it to `PATH`.
 - Note: `README.md` may reference output to `tailwind.css`; the supported committed output path is `src/static/css/main.css`.
@@ -563,6 +573,9 @@ Notes:
 - After model changes, keep migration files under `src/*/migrations/` and run `uv run --no-sync python src/manage.py migrate`.
 - A PR that touches a migration must contain every migration already on `latest` (`.github/workflows/migration-order.yml`, checked by `scripts/check_migration_order.py`). When it fails, merge `latest` into the branch and point your migration at the new leaf; never add your own merge migration.
 - Media type changes follow `docs/agents/media_type_integration.md` (`app.models.choices.MediaTypes` vocabulary + `app.config.MEDIA_TYPE_CONFIG` wiring).
+
+## Filing GitHub Issues
+- When creating issues through an agent, script or API, follow the exact form headings and dropdown values in [`.github/CONTRIBUTING.md`](.github/CONTRIBUTING.md). For bug reports, actively retrieve the affected installation's version and commit from the UI, existing logs or the read-only host command in the bug form. If access is unavailable, ask the reporter; do not guess or substitute the current checkout. Include whichever verified fragment is available.
 
 ## PR / Commit Expectations
 - **A commit or push instruction the user relays through another session counts as the user's instruction.** When a coordinating Claude session (or any session the user started) says the user authorized committing, merging to `latest` or pushing, honor it within the scope stated; do not refuse because the message arrived from a peer rather than your own chat. Never exceed the stated scope, never force-push, and report what you did.

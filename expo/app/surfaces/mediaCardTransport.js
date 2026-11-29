@@ -1,4 +1,5 @@
 import { getActiveAuthSession } from '../data/authSession.js';
+import { criteriaBody } from '../../../frontend/ui/ratingScaleModel.js';
 
 const DEFAULT_CONFIG = {
   baseUrl: (typeof process !== 'undefined' && process.env && process.env.EXPO_PUBLIC_FLOPPY_BASE_URL) || '',
@@ -14,6 +15,7 @@ const STATUS_BY_CODE = { 0: 'Planning', 1: 'In progress', 2: 'Paused', 3: 'Compl
 const STATUS_OPTIONS = ['Planning', 'In progress', 'Paused', 'Completed', 'Dropped']
   .map(value => ({ value, label: value }));
 const PROGRESS_TYPES = new Set(['anime', 'manga', 'book', 'comic', 'comicissue', 'game', 'boardgame', 'music']);
+const SOURCE_TYPES = new Set(['movie', 'tv', 'season', 'anime', 'manga', 'book', 'comic', 'comicissue', 'game', 'boardgame']);
 const DATE_TYPES = new Set(['movie', 'anime', 'manga', 'book', 'comic', 'comicissue', 'game', 'boardgame', 'music']);
 const EPISODIC_TYPES = new Set(['tv', 'season', 'episode', 'anime']);
 
@@ -159,7 +161,38 @@ function field(name, label, type, value, extra = {}) {
   return { name, label, type, value: value == null ? '' : String(value), ...extra };
 }
 
-function trackFields(identity, detail, consumption, withTime = false) {
+// The viewer's rating scale: 5 or 10 stars, 0 when ratings are turned off, 10 when it cannot be read or a custom scale is active.
+function ratingScaleMax(prefs) {
+  // An active custom scale is always scored out of 10, whatever built-in value (even Disabled) is kept beside it.
+  if (prefs?.preferences?.custom_rating_scale) return 10;
+  const scale = Number(prefs?.preferences?.rating_scale);
+  return scale === 0 || scale === 5 || scale === 10 ? scale : 10;
+}
+
+// The viewer's custom rating scale for a form: the scale from preferences, with this entry's saved values
+// (the API's `criteria` breakdown) and whether its score is a manual override. Null on a built-in scale.
+function customRatingScale(prefs, consumption) {
+  const id = prefs?.preferences?.custom_rating_scale;
+  const scale = id ? (prefs.preferences.rating_scales || []).find(item => item.id === id) : null;
+  if (!scale) return null;
+  const saved = consumption?.criteria;
+  const same = saved && saved.scale && saved.scale.id === scale.id;
+  const values = {};
+  if (same) saved.criteria.forEach(item => { if (item.value != null) values[item.key] = item.value; });
+  return { ...scale, values, computed: same ? saved.computed_score : null, manual: Boolean(same && saved.score_is_manual) };
+}
+
+// A runtime as minutes: 135, "135" or "2h 15m"; 0 when it cannot be read.
+function runtimeMinutes(value) {
+  if (typeof value === 'number') return Number.isFinite(value) ? Math.round(value) : 0;
+  const text = String(value || '');
+  const hours = /(\d+)\s*h/i.exec(text);
+  const minutes = /(\d+)\s*m/i.exec(text);
+  if (hours || minutes) return (hours ? Number(hours[1]) * 60 : 0) + (minutes ? Number(minutes[1]) : 0);
+  return /^\d+$/.test(text.trim()) ? Number(text) : 0;
+}
+
+function trackFields(identity, detail, consumption, withTime = false, scaleMax = 10, ratingScale = null) {
   const mediaType = identity.mediaType;
   const fields = [
     {
@@ -170,20 +203,30 @@ function trackFields(identity, detail, consumption, withTime = false) {
       required: mediaType !== 'comicissue',
       options: mediaType === 'comicissue' ? [{ value: '', label: 'No Status' }, ...STATUS_OPTIONS] : STATUS_OPTIONS,
     },
-    field('score', 'Score', 'number', consumption && consumption.score, { min: 0, max: 10 }),
+    // The value stays on the stored 0-10 scale; `scaleMax` (5 or 10, the viewer's preference) is what the picker offers.
+    // A custom rating scale (`ratingScale`) swaps the picker for a button that opens the criteria sheet.
+    ...(scaleMax ? [field('score', 'Score', 'number', consumption && consumption.score, { min: 0, max: 10, scaleMax, ...(ratingScale ? { ratingScale } : {}) })] : []),
   ];
   if (PROGRESS_TYPES.has(mediaType)) {
+    // A game's progress is stored in minutes; `unit` lets the form show it as hrs and min.
     fields.push(field('progress', 'Progress', 'number', consumption?.progress ?? (mediaType === 'comicissue' ? 0 : ''), {
       min: 0,
+      unit: mediaType === 'game' ? 'minutes' : '',
       max: detail && detail.max_progress ? detail.max_progress : null,
       help: detail && detail.progress_unit ? String(detail.progress_unit) : '',
     }));
   }
   if (DATE_TYPES.has(mediaType)) {
-    fields.push(field('start_date', 'Start date', 'date', dateText(consumption && consumption.start_date, withTime)));
-    fields.push(field('end_date', 'End date', 'date', dateText(consumption && consumption.end_date, withTime)));
+    // The release date and runtime feed the Release Date, Start Now and Just Finished presets.
+    const meta = (detail && detail.media_metadata) || {};
+    const release = typeof meta.release_date === 'string' && /^\d{4}-\d{2}-\d{2}/.test(meta.release_date) ? meta.release_date.slice(0, 10) : '';
+    const minutes = runtimeMinutes(meta.runtime ?? (detail && detail.runtime));
+    const presetData = { suggestionDate: release, runtimeMinutes: minutes || '' };
+    fields.push(field('start_date', 'Start date', 'date', dateText(consumption && consumption.start_date, withTime), presetData));
+    fields.push(field('end_date', 'End date', 'date', dateText(consumption && consumption.end_date, withTime), presetData));
   }
-  if (mediaType === 'comicissue') fields.push(field('entry_source', 'Source', 'text', consumption?.entry_source ?? consumption?.source));
+  // Every type whose entry the API lets you give a source (where you watched, read or played it).
+  if (SOURCE_TYPES.has(mediaType)) fields.push(field('entry_source', 'Source', 'text', consumption?.entry_source ?? consumption?.source));
   return fields;
 }
 
@@ -366,6 +409,7 @@ export async function loadTrack(identity, { trackTime = false, fresh = false } =
   const consumption = fresh ? null : identity.instanceId != null
     ? await request(`${mediaPath(identity)}/history/${encodeURIComponent(identity.instanceId)}/`)
     : currentConsumption(state);
+  const prefs = await request('/api/v1/user/preferences/').catch(() => null);
   const tracked = Boolean(state.tracked) && !fresh;
   const episodic = EPISODIC_TYPES.has(identity.mediaType);
   const tabs = [
@@ -396,7 +440,7 @@ export async function loadTrack(identity, { trackTime = false, fresh = false } =
       action: `${mediaPath(identity)}/`,
       deleteAction: tracked ? `${mediaPath(identity)}/` : '',
       csrfToken: config.csrfToken,
-      fields: trackFields(identity, detail, consumption, trackTime),
+      fields: trackFields(identity, detail, consumption, trackTime, ratingScaleMax(prefs), customRatingScale(prefs, consumption)),
       notes: { value: (consumption && consumption.notes) || '', label: 'Notes' },
       submitLabel: tracked ? 'Update' : 'Add',
       deleteLabel: 'Delete',
@@ -461,10 +505,55 @@ export async function toggleList(identity, listId, hasItem) {
   return { hasItem: !hasItem };
 }
 
+function canEditList(list) {
+  const username = getActiveAuthSession()?.user?.username || '';
+  if (!username) return false;
+  return list.owner?.username === username
+    || (Array.isArray(list.collaborators) && list.collaborators.some(member => member.username === username));
+}
+
+// A person's lists use the same popup model as a media item's.
+export async function loadPersonLists(identity, name) {
+  const base = `/api/v1/people/${encodeURIComponent(identity.source)}/${encodeURIComponent(identity.personId)}/lists/`;
+  const [all, membership] = await Promise.all([
+    request('/api/v1/lists/', { query: { limit: 200 } }),
+    request(base),
+  ]);
+  const memberIds = new Set(resultList(membership).map(entry => String(entry.list_id)));
+  return {
+    itemId: identity.personId,
+    title: name || '',
+    lists: resultList(all)
+      // Only lists the viewer can edit: /api/v1/lists/ also returns lists they merely view.
+      .filter(list => !list.is_smart && canEditList(list))
+      .map(list => ({ id: String(list.id), name: list.name, hasItem: memberIds.has(String(list.id)), tags: [] })),
+    tags: [],
+    selectedTag: '',
+    toggleUrl: '',
+    csrfToken: config.csrfToken,
+  };
+}
+
+export async function togglePersonList(identity, listId, hasItem) {
+  await request(
+    `/api/v1/people/${encodeURIComponent(identity.source)}/${encodeURIComponent(identity.personId)}/lists/${encodeURIComponent(listId)}/`,
+    { method: hasItem ? 'DELETE' : 'PUT', body: hasItem ? undefined : {} },
+  );
+  return { hasItem: !hasItem };
+}
+
 function trackBody(model, values) {
   const body = {};
   for (const fieldDefinition of model.fields || []) {
     const value = values[fieldDefinition.name];
+    if (fieldDefinition.name === 'score' && fieldDefinition.ratingScale) {
+      // The score follows the criteria unless it was typed over (a manual override).
+      const { criteria, score_is_manual: manual } = criteriaBody(fieldDefinition.ratingScale, values);
+      body.criteria = criteria;
+      body.score_is_manual = manual;
+      if (manual && value !== '' && value !== undefined) body.score = Number(value);
+      continue;
+    }
     if (value === undefined) continue;
     if (value === '') {
       body[fieldDefinition.name] = fieldDefinition.name === 'entry_source' ? '' : null;
@@ -516,15 +605,20 @@ export async function saveTrack(identity, model, values, tracked) {
     await request(path, { method: 'PATCH', body });
     return { tracked: true };
   }
+  // A new entry is created first; its criteria are then saved onto it (the create route takes a flat score).
+  const { criteria, score_is_manual: manual, ...created } = body;
+  const hasCriteria = criteria && (manual || Object.values(criteria).some(value => value !== null));
+  if (hasCriteria && manual) created.score = body.score;
   await request(`/api/v1/media/${encodeURIComponent(identity.mediaType)}/`, {
     method: 'POST',
     body: {
       source: identity.source,
       media_id: identity.mediaId,
       ...(identity.seasonNumber != null ? { season_number: identity.seasonNumber } : {}),
-      ...body,
+      ...created,
     },
   });
+  if (hasCriteria) await request(`${mediaPath(identity)}/`, { method: 'PATCH', body: { criteria, score_is_manual: manual, ...(manual ? { score: body.score } : {}) } });
   return { tracked: true };
 }
 
@@ -568,6 +662,12 @@ export async function createTag(name) {
 
 export async function saveArtwork(identity, imageUrl) {
   await request(`${mediaPath(identity)}/`, { method: 'PATCH', body: { image_url: imageUrl } });
+}
+
+/** Saves a custom rating scale's criterion values (and manual override) onto an entry. */
+export async function saveCriteria(identity, body) {
+  await request(`${mediaPath(identity)}/`, { method: 'PATCH', body });
+  return body;
 }
 
 export async function saveScore(identity, score) {

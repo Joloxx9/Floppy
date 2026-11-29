@@ -38,6 +38,7 @@ import users
 from app.models.choices import MediaTypes, Sources, Status
 from app.models.discovery import ItemTag
 from app.models.item import Item
+from app.title_sort import title_sort_expr
 from integrations.import_scope import ImportScopedQuerySet
 
 logger = logging.getLogger(__name__)
@@ -172,6 +173,55 @@ def _filter_queryset_by_item_json_array_ci(
         return queryset
     return queryset.filter(
         item_id__in=item_ids_with_json_array_value_ci(item_json_field, normalized_target),
+    )
+
+
+TITLE_FILTER_LOOKUPS = {
+    "contains": "icontains",
+    "not_contains": "icontains",
+    "is": "iexact",
+    "is_not": "iexact",
+    "starts_with": "istartswith",
+    "ends_with": "iendswith",
+}
+
+
+def title_filter_q(title, mode, prefix=""):
+    """Apply a case-insensitive comparison to the item's title."""
+    if not title:
+        return Q()
+    match = Q(**{f"{prefix}title__{TITLE_FILTER_LOOKUPS.get(mode, 'icontains')}": title})
+    return ~match if mode in {"not_contains", "is_not"} else match
+
+
+def release_year_q(year, prefix=""):
+    """Return the condition for an item released in ``year`` (or "unknown").
+
+    A season stored without its own date reads as the year of its earliest
+    dated episode, as its card already does (``release_years.py``), so the
+    filter matches what the card shows. ``prefix`` is ``"item__"`` on tracker rows.
+    """
+    dated = Q(**{f"{prefix}release_datetime__isnull": False})
+    season = Q(**{f"{prefix}media_type": MediaTypes.SEASON.value})
+
+    def episodes(**lookups):
+        return Item.objects.filter(
+            media_type=MediaTypes.EPISODE.value,
+            media_id=OuterRef(f"{prefix}media_id"),
+            source=OuterRef(f"{prefix}source"),
+            season_number=OuterRef(f"{prefix}season_number"),
+            **lookups,
+        )
+
+    undated_season = season & ~dated
+    if year == "unknown":
+        return ~dated & ~(
+            undated_season & Exists(episodes(release_datetime__isnull=False))
+        )
+    return Q(**{f"{prefix}release_datetime__year": year}) | (
+        undated_season
+        & Exists(episodes(release_datetime__year=year))
+        & ~Exists(episodes(release_datetime__year__lt=year))
     )
 
 
@@ -459,7 +509,8 @@ class MediaManager(models.Manager.from_queryset(ImportScopedQuerySet)):
         from app.library_query.alphabet import initial_condition
 
         queryset = queryset.filter(
-            initial_condition(filters.get("initial"), user, prefix="item__")
+            initial_condition(filters.get("initial"), user, prefix="item__"),
+            title_filter_q(filters.get("title"), filters.get("title_mode"), prefix="item__"),
         )
 
         genre = str(filters.get("genre") or "").strip()
@@ -481,10 +532,10 @@ class MediaManager(models.Manager.from_queryset(ImportScopedQuerySet)):
         if year:
             normalized_year = _normalize_media_list_filter_value(year)
             if normalized_year == "unknown":
-                queryset = queryset.filter(item__release_datetime__isnull=True)
+                queryset = queryset.filter(release_year_q("unknown", "item__"))
             else:
                 with contextlib.suppress(TypeError, ValueError):
-                    queryset = queryset.filter(item__release_datetime__year=int(year))
+                    queryset = queryset.filter(release_year_q(int(year), "item__"))
 
         completed_date_from = _normalize_completed_date_filter(
             filters.get("completed_date_from"),
@@ -1919,7 +1970,7 @@ class MediaManager(models.Manager.from_queryset(ImportScopedQuerySet)):
         if sort_filter in item_fields:
             if sort_filter == "title":
                 # Case-insensitive title sorting
-                expr = models.functions.Lower("item__title")
+                expr = title_sort_expr("item__title")
                 order = expr.asc() if direction == "asc" else expr.desc()
                 return queryset.order_by(order)
             # Default sorting for other Item fields

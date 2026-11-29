@@ -2,6 +2,7 @@ import io
 import json
 import tarfile
 import zipfile
+from datetime import UTC, datetime
 from io import BytesIO
 from unittest.mock import patch
 
@@ -194,6 +195,7 @@ class YouTubeTakeoutImportTests(TestCase):
         self.assertEqual(counts["created"], 2)
         self.assertEqual(Video.objects.filter(user=self.user).count(), 2)
         self.assertEqual(VideoPlay.objects.count(), 3)
+        self.assertEqual(VideoPlay.objects.filter(from_takeout=True, from_progress_report=False).count(), 3)
         video = Video.objects.get(item__media_id="vidAAAAAAAA")
         self.assertEqual(video.status, Status.COMPLETED.value)
         self.assertEqual(video.entry_source, "youtube")
@@ -259,13 +261,13 @@ class YouTubeTakeoutImportTests(TestCase):
         day = timezone.localtime(
             youtube_takeout.parse_time("2026-03-01T10:00:00Z"),
         ).date()
-        VideoPlay.objects.create(
-            video=video,
-            external_id=f"youtube:vidAAAAAAAA:{day}",
-            end_date=timezone.now(),
-        )
+        video.upsert_play(f"youtube:vidAAAAAAAA:{day}", 100)
         self.run_import([watch("vidAAAAAAAA", "2026-03-01T10:00:00Z")])
         self.assertEqual(VideoPlay.objects.count(), 1)
+        play = VideoPlay.objects.get()
+        self.assertTrue(play.from_takeout)
+        self.assertTrue(play.from_progress_report)
+        self.assertEqual(play.progress, 100)
 
     def test_accepts_the_takeout_zip(self):
         """watch-history.json inside any folder of a zip is found."""
@@ -405,6 +407,20 @@ class YouTubeTakeoutImportTests(TestCase):
         buffer.seek(0)
         youtube_takeout.importer(buffer, self.user, "new")
         self.assertEqual(VideoPlay.objects.count(), 1)
+
+    def test_html_timestamps_in_non_us_zones_and_24_hour_clocks(self):
+        """Takeout writes the viewer's own zone, so #2105 must read more than US ones."""
+        expected = datetime(2023, 1, 9, 10, 45, 14, tzinfo=UTC)
+        for text in (
+            "Jan 9, 2023, 11:45:14\u202fAM CET",
+            "Jan 9, 2023, 11:45:14\u00a0AM GMT+1",
+            "Jan 9, 2023, 11:45:14 AM UTC+01:00",
+            "Jan 9, 2023, 11:45:14 CET",
+            "Jan 9, 2023, 9:45:14 PM AEDT",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(youtube_takeout.parse_time(text), expected)
+        self.assertIsNone(youtube_takeout.parse_time("Jan 9, 2023, 11:45:14 AM XYZ"))
 
     def test_html_rejects_an_unrecognized_watch_timestamp(self):
         html = b"""<html><div class="outer-cell"><div class="header-cell">YouTube</div>

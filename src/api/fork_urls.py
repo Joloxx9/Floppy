@@ -22,6 +22,7 @@ from . import (
     fork_views_playback,
     fork_views_podcast,
     fork_views_progress_changes,
+    fork_views_progress_page,
     fork_views_provider_connect,
     fork_views_providers,
     fork_views_scrobble,
@@ -120,6 +121,11 @@ urlpatterns = [
         r"^library/bulk/tags/?$",
         fork_views_library.LibraryBulkTagView.as_view(),
         name="api_library_bulk_tags",
+    ),
+    re_path(
+        r"^library/bulk/video-game/?$",
+        fork_views_library.LibraryBulkVideoGameView.as_view(),
+        name="api_library_bulk_video_game",
     ),
     re_path(
         r"^library/saved-views/reorder/?$",
@@ -347,6 +353,11 @@ urlpatterns = [
         r"^history/entries/(?P<media_type>[^/]+)/(?P<instance_id>\d+)/?$",
         fork_views_history.HistoryEntryView.as_view(),
         name="api_history_entry",
+    ),
+    re_path(
+        r"^progress/?$",
+        fork_views_progress_page.ProgressPageView.as_view(),
+        name="api_progress_page",
     ),
     re_path(
         r"^calendar/links/?$",
@@ -729,6 +740,16 @@ urlpatterns = [
         name="api_person",
     ),
     re_path(
+        r"^people/(?P<source>[^/]+)/(?P<person_id>[^/]+)/lists/?$",
+        fork_views_people.PersonListsView.as_view(),
+        name="api_person_lists",
+    ),
+    re_path(
+        r"^people/(?P<source>[^/]+)/(?P<person_id>[^/]+)/lists/(?P<list_id>\d+)/?$",
+        fork_views_people.PersonListDetailView.as_view(),
+        name="api_person_list_detail",
+    ),
+    re_path(
         r"^studios/(?P<source>[^/]+)/(?P<studio_id>[^/]+)/?$",
         fork_views_people.StudioView.as_view(),
         name="api_studio",
@@ -772,6 +793,16 @@ urlpatterns = [
         r"^user/preferences/?$",
         fork_views_users.UserPreferencesView.as_view(),
         name="api_user_preferences",
+    ),
+    re_path(
+        r"^user/rating-scales/?$",
+        fork_views_users.RatingScalesView.as_view(),
+        name="api_user_rating_scales",
+    ),
+    re_path(
+        r"^user/rating-scales/(?P<scale_id>[0-9a-f-]{36})/?$",
+        fork_views_users.RatingScaleDetailView.as_view(),
+        name="api_user_rating_scale_detail",
     ),
     re_path(
         r"^user/navigation/?$",

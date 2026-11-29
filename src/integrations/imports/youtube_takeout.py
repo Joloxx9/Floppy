@@ -28,6 +28,7 @@ from django.utils import timezone
 
 from app.helpers import has_real_image
 from app.models import Item, MediaTypes, Sources, Status, Video, VideoPlay
+from app.services.youtube_game_watch import invalidate_watch_summaries
 from app.video_helpers import approved_thumbnail_url, set_channel_as_author
 from integrations import import_progress
 from integrations.imports.helpers import MediaImportError
@@ -70,6 +71,61 @@ def video_id_from_url(url):
     return candidate if VIDEO_ID_PATTERN.match(candidate) else ""
 
 
+# Takeout HTML prints the viewer's local zone as an abbreviation or ``GMT+1``.
+# Ambiguous abbreviations (IST, BST, CST outside the US) are read the US/UK way
+# for CST and left out otherwise: an unknown zone is refused, never guessed.
+ZONE_OFFSETS = {
+    "UTC": "+0000",
+    "GMT": "+0000",
+    "WET": "+0000",
+    "WEST": "+0100",
+    "CET": "+0100",
+    "CEST": "+0200",
+    "EET": "+0200",
+    "EEST": "+0300",
+    "MSK": "+0300",
+    "HST": "-1000",
+    "AKST": "-0900",
+    "AKDT": "-0800",
+    "PST": "-0800",
+    "PDT": "-0700",
+    "MST": "-0700",
+    "MDT": "-0600",
+    "CST": "-0600",
+    "CDT": "-0500",
+    "EST": "-0500",
+    "EDT": "-0400",
+    "AST": "-0400",
+    "NST": "-0330",
+    "NDT": "-0230",
+    "JST": "+0900",
+    "KST": "+0900",
+    "HKT": "+0800",
+    "SGT": "+0800",
+    "AWST": "+0800",
+    "ACST": "+0930",
+    "ACDT": "+1030",
+    "AEST": "+1000",
+    "AEDT": "+1100",
+    "NZST": "+1200",
+    "NZDT": "+1300",
+}
+GMT_OFFSET = re.compile(r"^(?:UTC|GMT)([+-])(\d{1,2})(?::?(\d{2}))?$")
+TIME_FORMATS = ("%b %d, %Y, %I:%M:%S %p %z", "%b %d, %Y, %H:%M:%S %z")
+
+
+def _zone_offset(zone):
+    """Return ``+HHMM`` for a Takeout zone label, or ``""`` when unknown."""
+    zone = zone.upper()
+    if zone in ZONE_OFFSETS:
+        return ZONE_OFFSETS[zone]
+    match = GMT_OFFSET.match(zone)
+    if match:
+        sign, hours, minutes = match.groups()
+        return f"{sign}{int(hours):02d}{minutes or '00'}"
+    return ""
+
+
 def parse_time(value):
     """Parse a Takeout ISO time (``2025-03-01T18:22:10.123Z``) into an aware datetime."""
     text = str(value or "").strip()
@@ -78,28 +134,20 @@ def parse_time(value):
     try:
         parsed = datetime.fromisoformat(text)
     except ValueError:
+        # Takeout HTML uses U+202F or U+00A0 before AM/PM and between the parts.
+        text = " ".join(text.replace("\u202f", " ").replace("\xa0", " ").split())
         date_text, separator, zone = text.rpartition(" ")
-        offsets = {
-            "UTC": "+0000",
-            "GMT": "+0000",
-            "EST": "-0500",
-            "EDT": "-0400",
-            "CST": "-0600",
-            "CDT": "-0500",
-            "MST": "-0700",
-            "MDT": "-0600",
-            "PST": "-0800",
-            "PDT": "-0700",
-        }
-        if not separator or zone not in offsets:
+        offset = _zone_offset(zone) if separator else ""
+        if not offset:
             return None
-        try:
-            return datetime.strptime(
-                f"{date_text.replace(chr(0x202F), ' ')} {offsets[zone]}",
-                "%b %d, %Y, %I:%M:%S %p %z",
-            )
-        except ValueError:
-            return None
+        for time_format in TIME_FORMATS:
+            try:
+                return datetime.strptime(  # noqa: DTZ007 - both formats end in %z
+                    f"{date_text} {offset}", time_format
+                )
+            except ValueError:
+                continue
+        return None
     if timezone.is_naive(parsed):
         parsed = timezone.make_aware(parsed, UTC)
     return parsed
@@ -538,7 +586,9 @@ class YouTubeTakeoutImporter:
 
             # Lock the video so a plays API call cannot insert the same day meanwhile.
             video = Video.objects.select_for_update().get(pk=video.pk)
-            plays_created = self._add_plays(video, video_id, times)
+            plays_created, provenance_updated = self._add_plays(video, video_id, times)
+            if (plays_created or provenance_updated) and not video_created:
+                invalidate_watch_summaries(self.user.pk)
             latest = max(times)
             if not video.end_date or latest > video.end_date:
                 video.end_date = latest
@@ -546,21 +596,22 @@ class YouTubeTakeoutImporter:
         return int(video_created), plays_created
 
     def _add_plays(self, video, video_id, times):
-        """Insert one play per day that has none yet. Returns how many were added."""
+        """Record Takeout evidence and return counts of new and newly attested plays."""
         by_day = {}
         for when in sorted(times):
             day = timezone.localtime(when).date().isoformat()
             by_day[f"youtube:{video_id}:{day}"] = when
-        existing = set(
-            VideoPlay.objects.filter(
-                video=video,
-                external_id__in=list(by_day),
-            ).values_list("external_id", flat=True),
+        existing = dict(
+            VideoPlay.objects.filter(video=video, external_id__in=list(by_day))
+            .values_list("external_id", "from_takeout")
         )
         new_plays = [
-            VideoPlay(video=video, external_id=external_id, end_date=when)
+            VideoPlay(video=video, external_id=external_id, end_date=when, from_takeout=True)
             for external_id, when in by_day.items()
             if external_id not in existing
         ]
+        unattested = [external_id for external_id, from_takeout in existing.items() if not from_takeout]
+        if unattested:
+            VideoPlay.objects.filter(video=video, external_id__in=unattested).update(from_takeout=True)
         VideoPlay.objects.bulk_create(new_plays, batch_size=PLAY_BATCH_SIZE)
-        return len(new_plays)
+        return len(new_plays), len(unattested)

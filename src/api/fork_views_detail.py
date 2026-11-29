@@ -53,6 +53,7 @@ from app.templatetags.app_tags import (
 )
 from integrations import seerr_api
 from integrations.imports import helpers as import_helpers
+from users import rating_scales
 from users.appearance import resolved_detail_layouts
 from users.templatetags.ui_tags import _people_cast_props
 from users.templatetags.user_tags import detail_layout_family, user_date_format
@@ -151,6 +152,7 @@ def _tracking_entries(viewer, item, *, public_view, can_write, media_type, track
         "media_type": item.media_type,
         "status": entry.status,
         "score": _primitive(entry.score),
+        "criteria": rating_scales.api_criteria(entry) if viewer.custom_rating_scale_id else None,
         "display_score": _primitive(viewer.scale_score_for_display(entry.score)) if viewer.ratings_enabled else None,
         "scale_max": viewer.rating_scale_max,
         "progress": entry.progress,
@@ -428,6 +430,10 @@ class DetailPageView(drf_views.APIView):
     @extend_schema(
         parameters=[
             OpenApiParameter("public_view", bool, required=False),
+            OpenApiParameter(
+                "youtube_watch", str, enum=["deferred", "only"], required=False,
+                description="Defer game watch time or return just the viewer's watch summary.",
+            ),
             OpenApiParameter("detail_type", str, required=False),
             OpenApiParameter("season_number", int, required=False),
             OpenApiParameter("episode_number", int, required=False),
@@ -499,6 +505,21 @@ class DetailPageView(drf_views.APIView):
         item = item_query.first()
         viewer = request.user if getattr(request.user, "is_authenticated", False) else None
         public_view = request.query_params.get("public_view") == "1" or viewer is None
+        watch_mode = request.query_params.get("youtube_watch")
+        can_show_youtube_watch = (
+            detail_type == app_models.MediaTypes.GAME.value and item is not None and not public_view
+        )
+        if watch_mode == "only":
+            youtube_watch_pending = (
+                can_show_youtube_watch and youtube_game_watch.request_game_backfill(viewer, item)
+            )
+            response = Response({
+                "youtube_watch": youtube_game_watch.cached_watched_for_game(viewer, item)
+                if can_show_youtube_watch else None,
+                "youtube_watch_pending": youtube_watch_pending,
+            })
+            response["Cache-Control"] = "private, no-store"
+            return response
         tracked = None if public_view else _owned_media(viewer, item)
 
         try:
@@ -734,7 +755,7 @@ class DetailPageView(drf_views.APIView):
         _apply_cached_hltb_link(metadata, item)
         game_lengths = _build_game_lengths_context(item) if media_type == app_models.MediaTypes.GAME.value else None
         youtube_watch = None
-        if media_type == app_models.MediaTypes.GAME.value and tracked is not None and not public_view:
+        if can_show_youtube_watch and watch_mode != "deferred":
             try:
                 youtube_watch = youtube_game_watch.watched_for_game(viewer, item)
             except Exception:
@@ -870,6 +891,7 @@ class DetailPageView(drf_views.APIView):
             "link_sections": _primitive(links),
             "game_lengths": _primitive(game_lengths),
             "youtube_watch": _primitive(youtube_watch),
+            "youtube_watch_pending": can_show_youtube_watch and watch_mode == "deferred",
             "book_formats": _primitive(book_formats),
             "detail_links": _primitive(person_rows),
             "media_details": _primitive(details),
@@ -880,6 +902,11 @@ class DetailPageView(drf_views.APIView):
                 "scale_max": viewer.rating_scale_max if viewer and not public_view else 10,
                 "value": _primitive(viewer.scale_score_for_display(tracked.score))
                 if tracked is not None and viewer and not public_view else None,
+                # Custom rating scale: its criteria with this entry's values.
+                "criteria": (
+                    rating_scales.entry_payload(viewer, tracked)
+                    if tracked is not None and viewer and not public_view else None
+                ),
             },
             "tracking": tracking,
             "tracking_entries": tracking_entries,
@@ -1484,14 +1511,14 @@ class MediaCheckInView(drf_views.APIView):
         name = request.data.get("action")
         if checkin_session.supports(media_type):
             action = SESSION_ACTIONS.get(name)
-            arguments = (request.user, source, media_type, media_id)
+            arguments, kwargs = (request.user, source, media_type, media_id), {}
         else:
             action = ACTIONS.get(name) if checkin.supports(media_type, source) else None
-            arguments = (request.user, media_type, media_id)
+            arguments, kwargs = (request.user, media_type, media_id), {"source": source}
         if action is None:
             return Response({"detail": "Unsupported check-in."}, status=HTTP.BAD_REQUEST)
         try:
-            action(*arguments)
+            action(*arguments, **kwargs)
         except checkin.CheckInError as error:
             return Response({"detail": error.message}, status=HTTP.BAD_REQUEST)
         return self.get(request, media_type, source, media_id)

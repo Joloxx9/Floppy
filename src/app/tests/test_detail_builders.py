@@ -1,3 +1,4 @@
+from django.core.cache import cache
 from django.test import TestCase
 
 from app.detail_builders import (
@@ -256,6 +257,81 @@ class DetailLinkSectionsMalTests(TestCase):
         self.assertEqual(sections[0]["title"], "Source")
 
 
+class DetailLinkSectionsRottenTomatoesTests(TestCase):
+    """The Rotten Tomatoes chip rides the lazily-warmed match cache only."""
+
+    def setUp(self):
+        cache.clear()
+
+    def test_adds_rt_link_from_cached_match(self):
+        cache.set(
+            "rt_match_movie_dune_2021",
+            {"title": "Dune", "url": "https://www.rottentomatoes.com/m/dune_2021", "exact": True},
+        )
+
+        sections = build_detail_link_sections(
+            {
+                "media_type": MediaTypes.MOVIE.value,
+                "title": "Dune",
+                "details": {"release_date": "2021-10-22"},
+            },
+            MediaTypes.MOVIE.value,
+            Sources.TMDB.value,
+            Sources.TMDB.value,
+        )
+
+        external_entries = sections[-1]["entries"]
+        self.assertIn(
+            ("Rotten Tomatoes", "https://www.rottentomatoes.com/m/dune_2021"),
+            [(entry["label"], entry["url"]) for entry in external_entries],
+        )
+        self.assertEqual(
+            sections[-1]["entries"][-1]["fallback_text"],
+            "RT",
+        )
+
+    def test_no_rt_link_without_cached_match(self):
+        sections = build_detail_link_sections(
+            {
+                "media_type": MediaTypes.MOVIE.value,
+                "title": "Dune",
+                "details": {"release_date": "2021-10-22"},
+            },
+            MediaTypes.MOVIE.value,
+            Sources.TMDB.value,
+            Sources.TMDB.value,
+        )
+
+        labels = [
+            entry["label"] for section in sections for entry in section["entries"]
+        ]
+        self.assertNotIn("Rotten Tomatoes", labels)
+
+    def test_season_rt_link_appends_season_to_show_url(self):
+        cache.set(
+            "rt_match_tvSeries_dune prophecy_2024",
+            {"title": "Dune: Prophecy", "url": "https://www.rottentomatoes.com/tv/dune_prophecy", "exact": True},
+        )
+
+        sections = build_detail_link_sections(
+            {
+                "media_type": MediaTypes.SEASON.value,
+                "title": "Dune: Prophecy",
+                "season_number": 2,
+                "details": {"first_air_date": "2024-11-17"},
+            },
+            MediaTypes.SEASON.value,
+            Sources.TMDB.value,
+            Sources.TMDB.value,
+        )
+
+        external_entries = sections[-1]["entries"]
+        self.assertIn(
+            ("Rotten Tomatoes", "https://www.rottentomatoes.com/tv/dune_prophecy/s02"),
+            [(entry["label"], entry["url"]) for entry in external_entries],
+        )
+
+
 class DetailExternalLinkBrandTests(TestCase):
     def test_imdb_parent_guide_reuses_imdb_logo(self):
         imdb = _build_detail_link_entry(
@@ -371,6 +447,80 @@ class DetailExternalLinkBrandTests(TestCase):
             by_label["SteamDB"]["url"],
             "https://steamdb.info/app/1116480/",
         )
+
+class DetailLinkSectionsTraktTests(TestCase):
+    def test_adds_trakt_link_from_stored_ids(self):
+        item = Item.objects.create(
+            media_id="52991",
+            source=Sources.TMDB.value,
+            media_type=MediaTypes.TV.value,
+            title="Frieren",
+            provider_external_ids={
+                "trakt_slug": "frieren-beyond-journey-s-end",
+                "trakt_id": "210970",
+            },
+        )
+
+        sections = build_detail_link_sections(
+            {},
+            MediaTypes.TV.value,
+            Sources.TMDB.value,
+            Sources.TMDB.value,
+            item=item,
+        )
+
+        external_entries = sections[-1]["entries"]
+        self.assertIn(
+            ("Trakt", "https://trakt.tv/shows/frieren-beyond-journey-s-end"),
+            [(entry["label"], entry["url"]) for entry in external_entries],
+        )
+
+    def test_adds_season_trakt_link_through_show_slug(self):
+        item = Item.objects.create(
+            media_id="81723",
+            source=Sources.TMDB.value,
+            media_type=MediaTypes.SEASON.value,
+            title="The Gilded Age Season 1",
+            season_number=1,
+            provider_external_ids={"trakt_slug": "the-gilded-age"},
+        )
+
+        sections = build_detail_link_sections(
+            {},
+            MediaTypes.SEASON.value,
+            Sources.TMDB.value,
+            Sources.TMDB.value,
+            item=item,
+        )
+
+        external_entries = sections[-1]["entries"]
+        self.assertIn(
+            ("Trakt", "https://trakt.tv/shows/the-gilded-age/seasons/1"),
+            [(entry["label"], entry["url"]) for entry in external_entries],
+        )
+
+    def test_no_trakt_link_without_stored_ids(self):
+        item = Item.objects.create(
+            media_id="238",
+            source=Sources.TMDB.value,
+            media_type=MediaTypes.MOVIE.value,
+            title="The Godfather",
+        )
+
+        sections = build_detail_link_sections(
+            {},
+            MediaTypes.MOVIE.value,
+            Sources.TMDB.value,
+            Sources.TMDB.value,
+            item=item,
+        )
+
+        labels = [
+            entry["label"]
+            for section in sections
+            for entry in section["entries"]
+        ]
+        self.assertNotIn("Trakt", labels)
 
 
 class OtherBookFormatsTests(TestCase):
