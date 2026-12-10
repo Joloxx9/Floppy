@@ -45,19 +45,42 @@ from users.templatetags.user_tags import (
     user_time_format,
 )
 
+WORKER_URLCONF = "config.celery_urls"
+
 
 @lru_cache(maxsize=8192)
-def _reverse_cached(viewname, kwargs_items):
-    return _django_reverse(viewname, kwargs=dict(kwargs_items))
+def _reverse_cached(viewname, kwargs_items, urlconf=None):
+    return _django_reverse(viewname, kwargs=dict(kwargs_items), urlconf=urlconf)
 
 
 def reverse(viewname, kwargs=None, **rest):
-    """Resolve URLs; a card grid repeats the same few thousand names."""
+    """Resolve URLs; a card grid repeats the same few thousand names.
+
+    Statistics aggregation builds these links inside a Celery worker, whose
+    ROOT_URLCONF (``config.celery_urls``) is deliberately empty, so a plain
+    ``reverse()`` there raises NoReverseMatch. Every name this module reverses
+    lives in ``app.urls``, which a worker can import (``config.urls`` cannot:
+    it pulls in allauth, which workers leave out of INSTALLED_APPS), so resolve
+    against it there. A worker never handles a request either, so the script
+    prefix stays at "/" and the BASE_URL subpath is added by hand, as
+    ``plex_cover.build_cover_proxy_url`` does.
+    """
+    if "urlconf" in rest or settings.ROOT_URLCONF != WORKER_URLCONF:
+        return _reverse(viewname, kwargs, None, rest)
+    path = _reverse(viewname, kwargs, "app.urls", rest)
+    if get_script_prefix() == "/" and settings.FORCE_SCRIPT_NAME:
+        return settings.FORCE_SCRIPT_NAME.rstrip("/") + path
+    return path
+
+
+def _reverse(viewname, kwargs, urlconf, rest):
     if kwargs and not rest:
         try:
-            return _reverse_cached(viewname, tuple(sorted(kwargs.items())))
+            return _reverse_cached(viewname, tuple(sorted(kwargs.items())), urlconf)
         except TypeError:  # unhashable kwarg value
             pass
+    if urlconf:
+        rest = {**rest, "urlconf": urlconf}
     return _django_reverse(viewname, kwargs=kwargs, **rest)
 
 

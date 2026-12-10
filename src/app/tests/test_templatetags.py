@@ -2441,3 +2441,45 @@ class MusicAlbumGridTemplateTests(SimpleTestCase):
         self.assertIn("Grid Album", html)
         self.assertIn("media-card-title", html)
         self.assertNotIn("search-result-card-square", html)
+
+
+class WorkerUrlconfReverseTests(SimpleTestCase):
+    """Links built in a Celery worker, whose ROOT_URLCONF is empty.
+
+    Statistics aggregation runs there and builds highlight and ranking links
+    through ``media_url``; with the worker urlconf every reverse raised
+    NoReverseMatch and the whole statistics sync failed.
+    """
+
+    item = {
+        "source": Sources.TMDB.value,
+        "media_type": MediaTypes.MOVIE.value,
+        "media_id": "603",
+        "title": "The Matrix",
+    }
+
+    @override_settings(ROOT_URLCONF="config.celery_urls")
+    def test_media_url_resolves_under_the_worker_urlconf(self):
+        self.assertEqual(
+            app_tags.media_url(self.item), "/details/tmdb/movie/603/the-matrix"
+        )
+
+    @override_settings(ROOT_URLCONF="config.celery_urls", FORCE_SCRIPT_NAME="/floppy")
+    def test_worker_links_keep_the_base_url_subpath(self):
+        self.assertEqual(
+            app_tags.media_url(self.item), "/floppy/details/tmdb/movie/603/the-matrix"
+        )
+
+    def test_request_urlconf_is_unchanged(self):
+        self.assertEqual(
+            app_tags.media_url(self.item),
+            reverse(
+                "media_details",
+                kwargs={
+                    "source": "tmdb",
+                    "media_type": "movie",
+                    "media_id": "603",
+                    "title": "the-matrix",
+                },
+            ),
+        )
