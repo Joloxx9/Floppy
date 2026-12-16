@@ -181,6 +181,7 @@ class CustomList(models.Model):
         ("trakt", "Trakt"),
         ("mdblist", "MDBList"),
         ("wetrakr", "WeTrakr"),
+        ("letterboxd", "Letterboxd"),
         ("audiobookshelf", "Audiobookshelf"),
     ]
 
