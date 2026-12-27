@@ -255,6 +255,10 @@ naming the provider and its settings path. Reads never write trackers.
 | `/api/v1/admin/users/` | GET POST | GET NEVER; POST SESSION_ONLY |
 | `/api/v1/admin/users/{user_id}/` | DELETE PATCH | DELETE NEVER; PATCH SESSION_ONLY |
 | `/api/v1/admin/users/{user_id}/password/` | POST | SESSION_ONLY |
+| `/api/v1/associations/candidates/` | GET | `watchlist:read` |
+| `/api/v1/associations/media/{media_type}/{source}/{media_id}/` | GET POST | GET `watchlist:read`; POST `watchlist:write` |
+| `/api/v1/associations/media/{media_type}/{source}/{media_id}/{association_id}/` | DELETE | `watchlist:write` |
+| `/api/v1/associations/personal/` | GET | `watchlist:read` |
 | `/api/v1/calendar/links/` | GET | SESSION_ONLY |
 | `/api/v1/calendar/statuses/` | GET | `catalog:read` |
 | `/api/v1/collection/` | GET POST | GET `watchlist:read`; POST `watchlist:write` |
@@ -271,6 +275,7 @@ naming the provider and its settings path. Reads never write trackers.
 | `/api/v1/consumptions/batch/` | POST | `watchlist:write` |
 | `/api/v1/consumptions/batch/{operation_id}/` | GET | `watchlist:read` |
 | `/api/v1/discover/` | GET | `catalog:read` |
+| `/api/v1/discover/anime-seasons/` | GET | `catalog:read` |
 | `/api/v1/discover/hidden/` | GET POST | GET `catalog:read`; POST `catalog:write` |
 | `/api/v1/discover/refresh/` | POST | `catalog:write` |
 | `/api/v1/discover/status/` | GET | `catalog:read` |
@@ -407,6 +412,7 @@ naming the provider and its settings path. Reads never write trackers.
 | `/api/v1/music/tracks/{track_id}/notes/` | PATCH | `music:write` |
 | `/api/v1/music/tracks/{track_id}/plays/` | GET | `music:read` |
 | `/api/v1/music/tracks/{track_id}/plays/{history_id}/` | DELETE | `music:write` |
+| `/api/v1/people/search/` | GET | `catalog:read` |
 | `/api/v1/people/{source}/{person_id}/` | GET | `catalog:read` |
 | `/api/v1/playback/home-cards/` | GET POST | NEVER |
 | `/api/v1/playback/now-playing/` | GET | `progress:read` |
@@ -448,6 +454,7 @@ naming the provider and its settings path. Reads never write trackers.
 | `/api/v1/search/sources/` | GET | `catalog:read` |
 | `/api/v1/search/suggestions/` | GET | `catalog:read` |
 | `/api/v1/search/type/` | PUT | `catalog:write` |
+| `/api/v1/statistics/export/` | GET | `statistics:read` |
 | `/api/v1/statistics/featured-person/` | POST | `statistics:write` |
 | `/api/v1/statistics/overview/` | GET | `statistics:read` |
 | `/api/v1/statistics/preferences/` | GET PATCH | GET `statistics:read`; PATCH `statistics:write` |
@@ -502,7 +509,9 @@ naming the provider and its settings path. Reads never write trackers.
 | `/api/v1/user/token/regenerate/` | POST | SESSION_ONLY |
 | `/api/v1/user/tokens/` | GET POST | GET NEVER; POST SESSION_ONLY |
 | `/api/v1/user/tokens/{token_id}/` | DELETE | NEVER |
-| `/api/v1/videos/{source}/{media_id}/game/` | DELETE GET PUT | DELETE `watchlist:write`; GET `watchlist:read`; PUT `watchlist:write` |
+| `/api/v1/videos/{source}/{media_id}/associations/` | GET POST | GET `watchlist:read`; POST `watchlist:write` |
+| `/api/v1/videos/{source}/{media_id}/associations/{association_id}/` | DELETE | `watchlist:write` |
+| `/api/v1/videos/{source}/{media_id}/game/` | DELETE GET PATCH PUT | DELETE `watchlist:write`; GET `watchlist:read`; PATCH `watchlist:write`; PUT `watchlist:write` |
 | `/api/v1/videos/{source}/{media_id}/plays/` | GET POST | GET `watchlist:read`; POST `watchlist:write` |
 | `/api/v1/videos/{source}/{media_id}/plays/{external_id}/` | DELETE | `watchlist:write` |
 

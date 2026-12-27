@@ -336,11 +336,13 @@ from app.tasks_watch_state import (  # noqa: E402
     ensure_watch_state_repair,
 )
 from app.tasks_youtube_game import (  # noqa: E402,F401
+    backfill_podcast_categories,
     backfill_youtube_game_detail,
     backfill_youtube_game_tags,
     backfill_youtube_video_runtimes,
     lookup_youtube_game_tag,
     reconcile_youtube_watch_durations,
+    refresh_youtube_api_metadata,
 )
 
 RELEASE_BACKFILL_SOURCES = (
@@ -717,7 +719,7 @@ def build_statistics_days_task(user_id: int, start_token: str, end_token: str):
 
 @shared_task(name="Refresh item game lengths")
 def refresh_item_game_lengths(
-    item_id: int, force: bool = False, fetch_hltb: bool = True
+    item_id: int, force: bool = False, fetch_hltb: bool = True, user_id=None
 ):
     """Refresh persisted game-length metadata for a game item."""
     lock_key = game_length_services.get_game_lengths_refresh_lock_key(
@@ -737,11 +739,12 @@ def refresh_item_game_lengths(
             return {"updated": False, "reason": "unsupported_item"}
 
         try:
-            payload = game_length_services.refresh_game_lengths(
-                item,
-                force=force,
-                fetch_hltb=fetch_hltb,
-            )
+            with provider_key_scope(item, user_id):
+                payload = game_length_services.refresh_game_lengths(
+                    item,
+                    force=force,
+                    fetch_hltb=fetch_hltb,
+                )
         except Exception as exc:
             error_message = _exception_with_details(exc)
             _record_backfill_failure(
@@ -1547,3 +1550,4 @@ __all__ = [
     "warm_history_day_cache_coverage",
     "write_database_snapshot",
 ]
+from app.tasks_watch_together import copy_shared_watch_task  # noqa: E402, F401

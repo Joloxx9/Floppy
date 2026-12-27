@@ -21,7 +21,6 @@ from app.history_cache_utils import (
     normalize_history_media_type_tokens,
 )
 from app.models import (
-    BasicMedia,
     Episode,
     Item,
     ItemTag,
@@ -32,7 +31,7 @@ from app.models import (
     Tag,
 )
 from app.providers import services
-from app.services import metadata_resolution
+from app.services import metadata_resolution, watch_together
 from app.tag_views import (
     PEOPLE_TYPE_KEY,
     people_for_tag,
@@ -46,7 +45,11 @@ from integrations.state.ratings import rating_edit
 from . import fork_helpers
 from .contract_serializers import DetailErrorSerializer, EpisodeWatchRequestSerializer
 from .errors import failure_response
-from .fork_views_history import history_day_for_api, history_entry_for_api
+from .fork_views_history import (
+    HISTORY_LAYOUT_PARAM,
+    history_day_for_api,
+    history_entry_for_api,
+)
 from .helpers import (
     MEDIA_TYPE_MODEL_MAP,
     apply_episode_score,
@@ -131,7 +134,7 @@ class MediaEpisodeWatchView(drf_views.APIView):
 
         raw_end_date = request.data.get("end_date")
         if raw_end_date in (None, ""):
-            end_date = timezone.now()
+            end_date = None if request.data.get("undated") is True else timezone.now()
         else:
             try:
                 end_date = try_parse_datetime_input(raw_end_date)
@@ -480,7 +483,11 @@ class TagsView(drf_views.APIView):
                     {"media_type": PEOPLE_TYPE_KEY, "count": people},
                 )
             results.append(payload)
-        return Response({"results": results}, status=HTTP.OK)
+        # "With Sam" filters the library like a tag but is not one to edit.
+        return Response(
+            {"results": results, "people": watch_together.people_tags(request.user)},
+            status=HTTP.OK,
+        )
 
     def post(self, request):
         """Create a tag (names are unique per user, case-insensitive)."""
@@ -749,7 +756,7 @@ class HistoryView(drf_views.APIView):
     """
 
     @extend_schema(
-        parameters=HISTORY_LIST_PARAMS,
+        parameters=[*HISTORY_LIST_PARAMS, HISTORY_LAYOUT_PARAM],
         operation_id="listHistory",
     )
     def get(self, request):
@@ -835,6 +842,7 @@ class HistoryView(drf_views.APIView):
                 filters=filters or None,
                 logging_style_override=logging_style or None,
                 max_entries_per_day=max_entries_per_day,
+                group_music=request.GET.get("layout") == "grid",
                 date_filters=date_filters or None,
             )
         else:
@@ -844,6 +852,7 @@ class HistoryView(drf_views.APIView):
                 date_filters=date_filters or None,
                 logging_style_override=logging_style or None,
                 max_entries_per_day=max_entries_per_day,
+                group_music=request.GET.get("layout") == "grid",
             )
             total_days = None
         if indexable_request:
@@ -1032,7 +1041,7 @@ class MediaStateView(drf_views.APIView):
             tracked_type = MediaTypes.SEASON.value
         else:
             tracked_type = media_type
-        user_medias = BasicMedia.objects.filter_media(
+        user_medias = fork_helpers.viewer_media(
             request.user,
             media_id,
             tracked_type,

@@ -23,7 +23,8 @@ component or old screenshot alone is insufficient precedent.
    `UI_ARCH_BASE=origin/latest npm run check:ui-architecture` (use the parent branch
    for a stack), then run the existing parity, asset and test gates.
 
-### Visual and layout contracts
+See the component live, with its rule and the screens that still override it, in the
+[Components tab](../ui/expo-dashboard.md#components) before editing.
 
 This contract says which interaction and which owner. Two companions say how it
 looks and how it is arranged: [component contracts](ui-design-components.md)
@@ -384,8 +385,9 @@ behavior still require platform testing.
 authentication redirects, CSRF injection, modal containers and response events.
 `base_public.html` supplies a distinct public/authentication shell. Inline Alpine
 code matters as much as files in `src/static/js/`. `package.json` pins React,
-React DOM, RNW and esbuild alongside Tailwind. `npm run build:ui` emits committed,
-self-hosted assets under `src/static/ui`; `npm run check:ui` checks reproducibility.
+React DOM, RNW and esbuild alongside Tailwind. `npm run build:ui` emits self-hosted
+assets under `src/static/ui`, which Git ignores; `npm run check:ui` says whether the
+local build matches the source.
 The tiny page loader fetches the shared React runtime when an island appears. The
 header search form is an island on every signed-in page, so the runtime (about 97 KB
 gzipped plus 5 KB of CSS) loads on each of them. This is deliberate: the application
@@ -455,6 +457,13 @@ authentication/scopes, expiry/revocation and TLS handling. Existing APIs in
 not a promise of parity with every template form. Check required fields, pagination,
 errors, ownership and writes against their contract tests before choosing an island.
 HTMX fragments and cache polling endpoints are not portable data contracts.
+
+Native navigation keeps Logout available before the server returns a navigation
+model. The device removes its saved credentials and cancels requests when the
+user signs out. Remote session termination is best effort and has a time limit.
+The authentication entrance retains the address for editing. Network failures
+alone leave the saved session intact so Retry can recover it. Browser logout
+continues to depend on the server clearing its same-origin session cookie.
 
 Keep provider/source/media identity separate from navigation URLs and database row
 identity. Represent dates/timezones, nullable ratings, progress units and repeat or

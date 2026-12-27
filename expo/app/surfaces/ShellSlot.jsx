@@ -6,6 +6,7 @@ import { useVerticalBarEdgeIOS } from 'expo-status-bar';
 import { getActiveAuthSession, subscribeAuthSession } from '../data/authSession';
 import { configureSidebarListPins, getSidebarListPins, removeSidebarListPin, subscribeSidebarListPins } from '../data/sidebarListPins';
 import { getAuthState, signOut } from '../data/authTransport';
+import { createLibraryTransport } from '../data/libraryTransport';
 import { createOnboardingTransport, onboardingOffer } from '../data/onboardingTransport';
 import { errorPageFor } from '../data/errorPages';
 import { Button } from '../../../frontend/ui/Button';
@@ -16,10 +17,14 @@ import { Sidebar } from '../../../frontend/ui/Sidebar';
 import { renderNativeIcon } from '../iconRenderer';
 import SearchSlot from './SearchSlot';
 import { markCurrentSavedViews, sameViewPath } from '../../../frontend/ui/savedViewHref.mjs';
-import { getShellPageType, subscribeShellPageType, FloatingSearchContext, ShellLayoutContext } from './shellContext';
+import { ShellBackContext } from '../../../frontend/ui/PageBack';
+import { claimBack, getShellPageType, subscribeShellPageType, FloatingSearchContext, ShellLayoutContext } from './shellContext';
+
+// Android has a system Back but no button for it on screen, so pages keep their own.
+const androidBack = { shown: false, claim: claimBack };
 import NativeShell from './NativeShell';
 import { horizontalContentPadding } from '../safeAreaSpacing.mjs';
-import { palette, radius } from '../theme';
+import { palette, radius, shellPalette } from '../theme';
 import { ScrollEdgeBlur } from '../../../frontend/ui/ScrollEdgeBlur';
 import { useEdgeColor } from '../data/useEdgeColor';
 
@@ -37,27 +42,6 @@ const labels = {
   navigation: 'Navigation',
   toggleTheme: 'Toggle theme',
   logo: 'Floppy',
-};
-
-const shellPalette = {
-  text: palette.text,
-  textSecondary: palette.textSecondary,
-  textMuted: palette.textMuted,
-  background: palette.background,
-  sidebar: palette.sidebar,
-  surface: palette.surface,
-  surfaceStrong: palette.surfaceStrong,
-  surfaceMuted: palette.surfaceStrong,
-  surfaceHover: palette.surfaceStrong,
-  hoverDim: 'rgba(255, 255, 255, 0.05)',
-  border: palette.border,
-  accent: palette.accent,
-  accentStrong: palette.accentStrong,
-  link: '#818cf8',
-  danger: palette.danger,
-  overlay: 'rgba(0, 0, 0, 0.55)',
-  radius: radius.sm,
-  focusStyle: {},
 };
 
 const SIDEBAR_LABELS = {
@@ -86,7 +70,7 @@ const GLYPHS = {
   Anime: '\u2726', Manga: '\u25a4', Games: '\u25c6', Books: '\u25a4',
   Comics: '\u25a4', 'Board Games': '\u25c6', Music: '\u266b', Podcasts: '\u25c9',
   'TV Seasons': '\u25a4', Videos: '\u25b6', Calendar: '\u25a6', Collection: '\u25a3',
-  Custom: '\uff0b', History: '\u25f7', Lists: '\u2630', Progress: '\u25d4', Statistics: '\u25a5',
+  Custom: '\uff0b', History: '\u25f7', Lists: '\u2630', Progress: '\u25d4', Ratings: '\u2605', Statistics: '\u25a5',
   Tags: '#', Appearance: '\u263e', Settings: '\u2699', Logout: '\u21e5',
 };
 
@@ -191,10 +175,11 @@ export default function ShellSlot({
       return undefined;
     }
     let cancelled = false;
+    const controller = new AbortController();
     // Saved views change on other devices, so read them again each time the menu opens;
     // a menu that is already drawn stays up while it refreshes.
     setNavStatus(current => (current === 'ready' ? current : 'loading'));
-    auth.request('/api/v1/user/navigation/')
+    auth.request('/api/v1/user/navigation/', { signal: controller.signal })
       .then(model => {
         if (cancelled) return;
         // A host that is not a Floppy server (for example Metro's own dev page) answers with HTML.
@@ -211,7 +196,7 @@ export default function ShellSlot({
         setNavError(error);
         setNavStatus('error');
       });
-    return () => { cancelled = true; };
+    return () => { cancelled = true; controller.abort(); };
   }, [session, navAttempt, open]);
 
   // Guided setup: the same state the web uses for its "Finish setting up" chip.
@@ -239,7 +224,8 @@ export default function ShellSlot({
     }
   };
 
-  const model = serverModel ? markActive(withGlyphs(serverModel), activeHref) : null;
+  const model = serverModel && modelSession === session
+    ? markActive(withGlyphs(serverModel), activeHref) : null;
   const routeMediaType = activeHref.match(/^\/medialist\/([^/?#]+)/)?.[1];
   // The type the user last picked wins on every screen (as on web); the page's own type is only the fallback.
   const searchType = lastSubmittedType || serverModel?.lastSearchType || pageType || routeMediaType || 'all';
@@ -272,19 +258,24 @@ export default function ShellSlot({
   // Keep Sidebar directly in the drawer so its flex layout fills the reviewed canvas.
   const sidebar = <>
     {navStatus === 'loading' ? (
-      <Text accessibilityLiveRegion="polite" style={styles.navStatus}>Loading navigation…</Text>
+      <Text accessibilityLiveRegion="polite" style={[styles.navStatus, { color: palette.textMuted }]}>Loading navigation…</Text>
     ) : null}
     {navStatus === 'error' ? (
       <View style={styles.navError} accessibilityRole="alert">
         <Text style={styles.navErrorTitle}>{navPage.heading}</Text>
-        <Text style={styles.navErrorText}>{navPage.message}</Text>
+        <Text style={[styles.navErrorText, { color: palette.textSecondary }]}>{navPage.message}</Text>
         <Button label="Retry" tone="surface" onPress={() => setNavAttempt(value => value + 1)} />
       </View>
     ) : null}
-    {model ? <Sidebar model={model} pins={pins} palette={adaptivePalette}
+    {/* Logout belongs to the device even before the server supplies navigation. */}
+    <Sidebar model={model} pins={pins} palette={adaptivePalette}
       labels={SIDEBAR_LABELS}
       renderIcon={renderNativeIcon}
       onNavigate={openItem}
+      onDeleteView={async view => {
+        await createLibraryTransport({ auth: session }).deleteSavedView(view);
+        setNavAttempt(value => value + 1);
+      }}
       // Carve-out: web reveals the saved-views arrow on hover or on the current library; touch has no
       // hover, so native always shows it.
       rowActions="always"
@@ -292,10 +283,13 @@ export default function ShellSlot({
       onLogout={() => {
         setOpen(false);
         setSignOutError('');
-        signOut().catch(error => setSignOutError(error?.message || 'Could not sign out. Try again.'));
+        signOut().catch(error => {
+          setSignOutError(error?.message || 'Could not sign out. Try again.');
+          setOpen(true);
+        });
       }}
-      showLogo={false} /> : null}
-    {signOutError ? <Text accessibilityRole="alert" style={styles.navErrorText}>{signOutError}</Text> : null}
+      showLogo={false} />
+    {signOutError ? <Text accessibilityRole="alert" style={[styles.navErrorText, { color: palette.textSecondary }]}>{signOutError}</Text> : null}
   </>;
   const content = wizardOpen
     ? <OnboardingScreen onFinish={closeWizard} onBack={closeWizard} />
@@ -339,9 +333,9 @@ export default function ShellSlot({
   >
     {sidebar}
   </Shell>;
-  if (!overlaySearch) return <>{shell}{content}</>;
+  if (!overlaySearch) return <ShellBackContext.Provider value={androidBack}>{shell}{content}</ShellBackContext.Provider>;
   // Android also lets detail artwork continue under search; other pages keep the reviewed shell.
-  return <View style={{ flex: 1 }} onLayout={event => setDetailViewport(event.nativeEvent.layout)}>
+  return <ShellBackContext.Provider value={androidBack}><View style={{ flex: 1 }} onLayout={event => setDetailViewport(event.nativeEvent.layout)}>
     <ShellLayoutContext.Provider value={{ ...detailViewport, insets, headerHeight: detailHeaderHeight, onScrollOffset }}>
       {detailScrolled ? <ScrollEdgeBlur color={edgeColor} style={{ position: 'absolute', top: 0, left: 0, right: 0, height: detailHeaderHeight + 14, zIndex: 20 }} /> : null}
       <View style={{ position: 'absolute', top: 0, left: 0, right: 0, zIndex: 30 }}
@@ -350,11 +344,11 @@ export default function ShellSlot({
         </View>
       {content}
     </ShellLayoutContext.Provider>
-  </View>;
+  </View></ShellBackContext.Provider>;
 }
 
 const styles = StyleSheet.create({
-  navStatus: { color: palette.textMuted, fontSize: 13, lineHeight: 19 },
+  navStatus: { fontSize: 13, lineHeight: 19 },
   navError: {
     borderWidth: 1,
     borderRadius: radius.md,
@@ -363,5 +357,5 @@ const styles = StyleSheet.create({
     borderColor: palette.danger,
   },
   navErrorTitle: { color: palette.danger, fontSize: 13, fontWeight: '700' },
-  navErrorText: { color: palette.textSecondary, fontSize: 12, lineHeight: 17 },
+  navErrorText: { fontSize: 12, lineHeight: 17 },
 });

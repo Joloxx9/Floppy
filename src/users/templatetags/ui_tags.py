@@ -113,6 +113,27 @@ class FilterBarNode(template.Node):
 
 
 @register.simple_tag
+def view_toggle(*, endpoint, target, form_id, indicator, value="grid", tiers=False):
+    """Render the shared layout switch with its server buttons as the fallback."""
+    from django.utils.translation import gettext as _
+
+    views = [
+        {"value": "grid", "label": str(_("Grid View")), "icon": "fourSquare"},
+        {"value": "table", "label": str(_("Table View")), "icon": "table"},
+    ]
+    if tiers:
+        views.append({"value": "tiers", "label": str(_("Tier View")), "icon": "list"})
+    return render_to_string("app/components/view_toggle.html", {
+        "props": {
+            "views": views, "value": value or "grid", "endpoint": endpoint,
+            "target": target, "formId": form_id, "indicator": indicator,
+            "label": str(_("View")), "closeLabel": str(_("Close")),
+        },
+        "props_id": f"view-toggle-{uuid4().hex}",
+    })
+
+
+@register.simple_tag
 def settings_link_chip(label, url):
     """Render a shared link chip with a usable server fallback."""
     return render_to_string("users/components/settings_link_chip.html", {
@@ -355,8 +376,13 @@ def rating_chip(
 
 
 @register.simple_tag
-def artwork_picker_props(uid, title, current, save_url, candidates_url, next_url):
-    """Build the shared cover picker contract; the server form stays the fallback."""
+def artwork_picker_props(
+    uid, title, current, save_url, candidates_url, next_url, removable=False
+):
+    """Build the shared cover picker contract; the server form stays the fallback.
+
+    ``removable`` offers going back to the automatic cover, which only a list has.
+    """
     from django.utils.translation import gettext as _
 
     from app.templatetags.app_tags import image_url
@@ -371,6 +397,7 @@ def artwork_picker_props(uid, title, current, save_url, candidates_url, next_url
         "new": str(_("New")),
         "save": str(_("Save Changes")),
         "cancel": str(_("Cancel")),
+        "remove": str(_("Use the first title")),
         "retry": str(_("Try again")),
         "candidatesEmpty": str(_("No other covers found.")),
         "candidatesError": str(_("Other covers could not load.")),
@@ -384,6 +411,7 @@ def artwork_picker_props(uid, title, current, save_url, candidates_url, next_url
         "saveUrl": str(save_url),
         "candidatesUrl": str(candidates_url),
         "nextUrl": str(next_url or ""),
+        "removable": bool(removable),
         "accepted": str(_("JPEG, PNG or WebP, up to 10 MB")),
         "labels": labels,
     }
@@ -566,6 +594,38 @@ def button(label, tone="primary", size="sm", width="auto", *, submit=False, disa
             "type": "submit" if submit else "button",
             "disabled": bool(disabled),
             "attrs": _button_attrs(attrs),
+        },
+        "classes": classes,
+        "props_id": f"button-{uuid4().hex}",
+    })
+
+
+ICON_BUTTON_TONES = {"indigo", "amber", "gray", "surface"}
+
+
+def icon_button(icon, label, tone="gray", *, text="", alpine="", **attrs):
+    """Render the shared React button as a round icon (or a text pill when `text` is set).
+
+    Used where htmx swaps a wrapper around the button and Alpine owns a modal flag:
+    `alpine` names the flag the adapter sets when the button is pressed, so the
+    template carries no `@click`. `label` is the accessible name; the server
+    markup (label text, same attributes) is the fallback until the script mounts.
+    """
+    tone = tone if tone in ICON_BUTTON_TONES else "gray"
+    classes = f"ui-button ui-button-flat ui-button-tone-{tone}" + (" ui-button-small ui-button-auto" if text else " ui-button-icon-only")
+    return render_to_string("users/components/button.html", {
+        "props": {
+            "label": str(text or label),
+            "tone": tone,
+            "small": bool(text),
+            "auto": True,
+            "type": "button",
+            "disabled": False,
+            "icon": "" if text else icon,
+            "iconOnly": not text,
+            "accessibilityLabel": str(label),
+            "alpine": alpine,
+            "attrs": _button_attrs({"title": label, **attrs}),
         },
         "classes": classes,
         "props_id": f"button-{uuid4().hex}",
@@ -812,6 +872,11 @@ def detail_related(context):
     from django.utils.translation import gettext as _
 
     from app.card_surfaces import card_context
+    from app.detail_related import (
+        RELATED_CATEGORY_LABELS,
+        related_category,
+        supported_related_categories,
+    )
     from app.templatetags.app_tags import related_section_label
 
     media = context.get("media") or {}
@@ -841,6 +906,7 @@ def detail_related(context):
         if items:
             sections.append({
                 "id": name,
+                "category": related_category(name, media.get("media_type")),
                 "label": str(_(related_section_label(name))),
                 "items": items,
             })
@@ -865,10 +931,27 @@ def detail_related(context):
         "noStatus": str(_("No Status")),
         "rate": str(_("Rate")),
         "close": str(_("Close")),
+        "relatedTitle": str(_("Related titles")),
+        "relatedAll": str(_("All")),
+        "relatedNone": str(_("Nothing in this category for this title.")),
+        "relatedCategories": {
+            key: str(_(label)) for key, label in RELATED_CATEGORY_LABELS.items()
+        },
     }
     if not sections and not steam_dlcs:
         return ""
-    props = {"model": {"sections": sections, "steamDlcs": steam_dlcs}, "labels": labels}
+    viewer = context.get("request").user if context.get("request") else None
+    scope = str(viewer.pk) if viewer is not None and getattr(viewer, "is_authenticated", False) else "device"
+    props = {
+        "model": {
+            "sections": sections,
+            "steamDlcs": steam_dlcs,
+            "mediaType": media.get("media_type") or "",
+            "supportedCategories": supported_related_categories(media.get("media_type")),
+            "preferenceScope": scope,
+        },
+        "labels": labels,
+    }
     return render_to_string("app/components/detail_related.html", {
         "props": props,
         "props_id": f"detail-related-{uuid4().hex}",

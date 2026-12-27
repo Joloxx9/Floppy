@@ -781,12 +781,20 @@ class AudiobookshelfImporter:
 
         changed_item_ids = set()
 
+        list_key = {
+            "owner": self.user,
+            "source": ENTRY_SOURCE,
+            "source_id": CONTINUE_SERIES_SHELF_ID,
+        }
+        # No list until the shelf has had a book: an account that never uses
+        # series must not get an empty list.
+        if not desired_item_ids and not CustomList.objects.filter(**list_key).exists():
+            return
+
         def _apply():
             with transaction.atomic():
                 custom_list, _ = CustomList.objects.get_or_create(
-                    owner=self.user,
-                    source=ENTRY_SOURCE,
-                    source_id=CONTINUE_SERIES_SHELF_ID,
+                    **list_key,
                     defaults={"name": CONTINUE_SERIES_LIST_NAME},
                 )
                 stale = custom_list.customlistitem_set.exclude(

@@ -13,6 +13,7 @@ import {
   CreditCard,
   MediaGallery,
   MediumExtras,
+  PersonalMediaList,
   PersonCard,
   StudioHero,
   mergeLabels,
@@ -47,7 +48,6 @@ export const peopleLabels = {
   noTitles: 'No titles available.',
   showMore: 'Show more',
 };
-
 
 // A person is a media detail page without tracking: the same header (portrait
 // beside name and facts), quick actions and synopsis the media page uses, fed
@@ -131,7 +131,7 @@ function CreditGrid({ items, title, summary, emptyLabel, renderItem, renderGrid,
       <Text style={[styles.creditEmptyText, { color: palette.textMuted || '#a1a1aa' }]}>{emptyLabel}</Text>
     </View>}
     {items.length && onLoadMore ? <View style={styles.creditMore}>
-      <Button label={moreLabel} tone="surface" palette={palette} busy={loadingMore}
+      <Button label={moreLabel} tone="surface" busy={loadingMore}
         disabled={loadingMore} onPress={onLoadMore} />
     </View> : null}
   </View>;
@@ -201,6 +201,10 @@ export function PeopleView({
   onPlayGallery,
   onOpenLightbox,
   onOpenExtra,
+  onOpenVideo,
+  onRejectVideo,
+  personalMedia = [],
+  onOpenPersonalMedia,
   toolbar,
   children,
 }) {
@@ -251,7 +255,7 @@ export function PeopleView({
   return <View style={styles.root}>
     {error ? <View style={[styles.notice, { borderColor: colors.danger || '#ef4444' }]}>
       <Text accessibilityLiveRegion="polite" style={[styles.noticeText, { color: colors.danger || '#ef4444' }]}>{error || copy.error}</Text>
-      {onRetry ? <Button label={copy.retry} tone="surface" palette={colors} onPress={onRetry} /> : null}
+      {onRetry ? <Button label={copy.retry} tone="surface" onPress={onRetry} /> : null}
     </View> : null}
     {loading ? <View accessibilityLiveRegion="polite" style={styles.loading}>
       <ActivityIndicator color={colors.accent || '#6366f1'} />
@@ -307,6 +311,8 @@ export function PeopleView({
       collapsed={collapsed}
       onCollapsedChange={onCollapsedChange}
       palette={railPalette} /> : null}
+    {!loading && showExtras && personalMedia.length ? <PersonalMediaList items={personalMedia} palette={colors}
+      variant={variant} onOpen={onOpenPersonalMedia} /> : null}
     {!loading && showExtras && gallery.length ? <View style={styles.section}>
       <Text accessibilityRole="header" style={[styles.sectionTitle, { color: colors.text || '#fafafa' }]}>{copy.trailers}</Text>
       {galleryTitle ? <Text style={[styles.sectionCopy, { color: colors.textMuted || '#a1a1aa' }]}>{galleryTitle}</Text> : null}
@@ -317,7 +323,7 @@ export function PeopleView({
       {/* Each extras card carries its own grouped heading. */}
       <MediumExtras gameLengths={gameLengths} youtubeWatch={youtubeWatch} reading={reading} variant={variant} playedLabel={playedLabel}
         labels={labels} palette={colors}
-        onOpenSource={onOpenSource} onOpenItem={onOpenExtra} />
+        onOpenSource={onOpenSource} onOpenItem={onOpenVideo || onOpenExtra} onRejectVideo={onRejectVideo} />
     </View> : null}
     {children || null}
   </View>;

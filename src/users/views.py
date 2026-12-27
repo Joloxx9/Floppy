@@ -46,6 +46,7 @@ from app import (
     cache_utils,
     history_cache,
     image_cache,
+    local_archive,
     signals,
     statistics_cache,
 )
@@ -352,11 +353,7 @@ def _refresh_cached_plex_sections(
         return cached_sections, None
 
     try:
-        account.sections = plex.list_sections(account.plex_token)
-        account.sections_refreshed_at = timezone.now()
-        account.save(
-            update_fields=["sections", "sections_refreshed_at"],
-        )
+        account.store_sections(plex.list_sections(account.plex_token))
     except plex.PlexAuthError:
         return cached_sections, "Plex token expired or revoked. Please reconnect."
     except Exception as exc:
@@ -960,7 +957,7 @@ def search_items(request):
     # Search for items that match the query
     items = (
         Item.objects.filter(
-            Q(title__icontains=query),
+            Q(title__folded__contains=query),
         )
         .exclude(
             id__in=request.user.notification_excluded_items.values_list(
@@ -3432,6 +3429,7 @@ def delete_managed_user(request, user_id):
 def advanced(request):
     """Render the advanced settings page."""
     image_stats = image_cache.cache_stats()
+    archive_stats = local_archive.status()
     log_files = _log_files(Path(settings.LOG_FILE).name)
     bug_report_body = (
         f"**Floppy version:** {settings.VERSION}\n\n"
@@ -3444,8 +3442,12 @@ def advanced(request):
     context = {
         "tmdb_proxy_configured": bool(request.user.tmdb_proxy_url),
         "image_caching_enabled": image_cache.is_enabled(),
+        "image_caching_configured": image_cache.configured_enabled(),
         "image_cache_stats": image_stats,
         "image_cache_size": image_cache.format_bytes(image_stats["bytes"]),
+        "archive_enabled": local_archive.is_enabled(),
+        "archive_stats": archive_stats,
+        "archive_size": image_cache.format_bytes(archive_stats["bytes"]),
         "bug_report_title": "[BUG] ",
         "bug_report_body": bug_report_body,
         "media_types": DELETABLE_MEDIA_TYPES,
@@ -3471,6 +3473,42 @@ def update_image_cache(request):
     if _wants_json(request):
         return JsonResponse({"message": message, "imageEnabled": enabled})
     return redirect("advanced")
+
+
+@require_POST
+def reconcile_local_archive(request):
+    """Queue a bounded archive reconciliation for superusers."""
+    if not request.user.is_superuser:
+        return HttpResponse(status=403)
+    if not local_archive.is_enabled():
+        message = "Local archive is off. Set LOCAL_ARCHIVE=true and restart Floppy."
+        messages.error(request, message)
+        if _wants_json(request):
+            return JsonResponse({"message": message}, status=400)
+        return redirect("advanced")
+    queued = local_archive.request_reconcile(retry=True)
+    message = (
+        "Archive reconciliation queued."
+        if queued
+        else "Archive reconciliation is already queued; retry points were reset."
+    )
+    messages.success(request, message)
+    if _wants_json(request):
+        return JsonResponse({
+            "message": message,
+            "archive": _archive_json(local_archive.status()),
+        })
+    return redirect("advanced")
+
+
+def _archive_json(summary):
+    """Serialize archive status dates for the settings JSON clients."""
+    payload = dict(summary)
+    for key in ("last_scan_at", "last_reconcile_at"):
+        value = payload.get(key)
+        payload[key] = value.isoformat() if value else ""
+    payload["size"] = image_cache.format_bytes(payload.get("bytes", 0))
+    return payload
 
 
 @require_POST
@@ -4183,12 +4221,41 @@ def rollback_import_run(request, run_id):
     total_deleted += music_result["deleted"]
     total_reverted = music_result["reverted"]
 
-    if total_deleted or total_reverted:
+    # Netflix records episode plays (Episode is not a Media row) and parks
+    # unresolved rows; undo both for this run. The run's TV/Season/Movie rows
+    # were already deleted above, cascading through the shows it created, so
+    # only plays under pre-existing shows are left.
+    episode_count = 0
+    pending_count = 0
+    if run.source == "netflix":
+        from app.models import Episode
+        from integrations.models import NetflixPendingRow
+
+        episodes = Episode.objects.filter(
+            related_season__user=request.user, import_run=run
+        )
+        item_ids = list(episodes.values_list("item_id", flat=True))
+        with bulk_media_delete(request.user, "episode", item_ids):
+            episode_count, _ = episodes.delete()
+        pending_count, _ = NetflixPendingRow.objects.filter(
+            user=request.user, import_run=run
+        ).delete()
+
+    if (
+        total_deleted
+        or total_reverted
+        or episode_count
+        or pending_count
+    ):
         parts = []
         if total_deleted:
             parts.append(f"removed {total_deleted} item(s)")
         if total_reverted:
             parts.append(f"reverted {total_reverted} play(s)")
+        if episode_count:
+            parts.append(f"removed {episode_count} episode play(s)")
+        if pending_count:
+            parts.append(f"removed {pending_count} pending row(s)")
         messages.success(request, f"Undo complete: {' and '.join(parts)}.")
     else:
         messages.info(request, "Nothing to remove for this import.")

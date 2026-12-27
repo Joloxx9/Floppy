@@ -42,12 +42,17 @@ from app.models import (
     Status,
 )
 from app.providers import hardcover, services, tmdb
-from app.services import bulk_episode_tracking, library_migration, metadata_resolution
+from app.services import (
+    bulk_episode_tracking,
+    library_migration,
+    metadata_resolution,
+    watch_together,
+)
 from app.services import reviews as review_service
 from app.services.floppy_identity import record_key, source_identities
 from app.services.metadata_fallback import stored_metadata_fallback
 from users import rating_scales
-from users.templatetags.user_tags import user_datetime_format
+from users.templatetags.user_tags import user_datetime_format, user_uses_12_hour_format
 
 RUNTIME_UNKNOWN_AIRED = 999998  # aired but runtime unknown
 logger = logging.getLogger(__name__)
@@ -326,6 +331,7 @@ def _bulk_episode_presentation(
         "action": action,
         "csrfToken": get_token(request),
         "trackTime": track_time,
+        "use12Hour": user_uses_12_hour_format(request.user),
         "hidden": hidden,
         "values": values,
         "domain": episode_domain_template_payload(domain) or {},
@@ -363,6 +369,7 @@ def track_modal_field_groups(form, *, hidden_field_names, metadata_field_names=N
             "score",
             "status",
             "progress",
+            "progress_volumes",
             "reading_time",
             "start_date",
             "end_date",
@@ -399,8 +406,9 @@ def track_modal_field_groups(form, *, hidden_field_names, metadata_field_names=N
 def _track_form_date_value(value, track_time):
     """Return a date or datetime value the shared picker can parse."""
     if isinstance(value, datetime):
-        pattern = "%Y-%m-%dT%H:%M" if track_time else "%Y-%m-%d"
-        return value.strftime(pattern)
+        if not track_time:
+            return value.date().isoformat()
+        return value.strftime("%Y-%m-%dT%H:%M:%S" if value.second else "%Y-%m-%dT%H:%M")
     if isinstance(value, date):
         return value.isoformat()
     text = str(value or "").strip()
@@ -408,10 +416,9 @@ def _track_form_date_value(value, track_time):
         return ""
     if not track_time:
         return text.split("T")[0][:10]
-    if "T" in text:
-        return text[:16]
-    if " " in text:
-        return text.replace(" ", "T")[:16]
+    if "T" in text or " " in text:
+        local = text.replace(" ", "T")
+        return local[:19] if local[16:17] == ":" and local[17:19] != "00" else local[:16]
     return text[:10]
 
 
@@ -487,6 +494,26 @@ def _track_form_labels():
         "dateOrder": str(gettext("End date must be on or after the start date.")),
         "general": str(gettext("General")),
         "notesPlaceholder": str(gettext("Add any notes or comments...")),
+        "when": {
+            "when": str(gettext("When")),
+            "done": str(gettext("Just finished")),
+            "finishedGame": str(gettext("Finished the game")),
+            "played": str(gettext("Just played")),
+            "stopped": str(gettext("Just stopped")),
+            "now": str(gettext("Starting now")),
+            "release": str(gettext("Release date")),
+            "forgot": str(gettext("Don't remember")),
+            "dates": str(gettext("Chosen dates")),
+            "planned": str(gettext("Not yet")),
+            "none": str(gettext("Not set")),
+        },
+        "about": {
+            "session": str(gettext("This session")),
+            "play": str(gettext("This play")),
+            "listen": str(gettext("This listen")),
+            "read": str(gettext("This read")),
+            "watch": str(gettext("This watch")),
+        },
         "since": str(gettext("Since")),
         "sinceHint": str(gettext("Leave empty to start the rewatch today")),
         "dateTime": {},
@@ -518,6 +545,15 @@ def track_tab_labels(context):
             "artworkUnavailable": str(
                 gettext("Save this item before changing its artwork."),
             ),
+            "editMetadata": str(gettext("Edit metadata")),
+            "editMetadataHelp": str(
+                gettext(
+                    "Tap a field icon to lock it.",
+                ),
+            ),
+            "saveMetadata": str(gettext("Save metadata")),
+            "metadataSaved": str(gettext("Metadata saved.")),
+            "metadataFailed": str(gettext("Couldn't save metadata.")),
         })
     if context.get("collection_tab_available"):
         labels.update({
@@ -690,7 +726,7 @@ def track_form_presentation(
     suggestion = date_suggestion or {}
     for field in fields:
         if field["name"] == "score":
-            # The score is picked from 1 to the viewer's scale, like Expo's; the value stays 0-10.
+            # The score is typed on the viewer's scale in tenths, like Expo's; the value stays 0-10.
             field["scaleMax"] = getattr(request.user, "rating_scale_max", 10) or 10
             # A custom scale swaps the picker for a button that opens the criteria modal.
             custom = rating_scales.entry_payload(request.user, media)
@@ -764,6 +800,7 @@ def track_form_presentation(
             "csrfToken": get_token(request),
             "fields": fields,
             "hidden": hidden,
+            "people": watch_together.form_people(request.user, media_type, media),
             "notes": (
                 {
                     "value": _track_form_field_value(notes_field, track_time),
@@ -783,6 +820,7 @@ def track_form_presentation(
             ),
             "deleteLabel": str(gettext("Delete")),
             "trackTime": track_time,
+            "use12Hour": user_uses_12_hour_format(request.user),
             "labels": _track_form_labels(),
             "repeatIdentity": repeat_identity,
         },
@@ -1477,16 +1515,24 @@ def _render_standard_track_modal(
                 )
 
     manual_metadata_form = None
+    # The editor is available on any display provider for an owned title:
+    # saved corrections overlay the provider instead of replacing it (see
+    # ``custom_metadata.build_provider_overlay_metadata``). Custom display
+    # keeps its shared-snapshot behaviour in ``save_metadata_form_for_viewer``.
     can_edit_custom_metadata = bool(
         metadata_item is not None
-        and display_provider == Sources.MANUAL.value
         and custom_metadata.supports_custom_metadata(metadata_item)
+        and (
+            media is not None
+            or cover_views.user_has_item(request.user, metadata_item)
+        )
     )
     if can_edit_custom_metadata:
         manual_metadata_form = custom_metadata.ManualMetadataForm(
             item=metadata_item,
             prefix="metadata",
         )
+        manual_metadata_form.show_viewer_state(request.user)
 
     can_change_cover = bool(
         metadata_item is not None

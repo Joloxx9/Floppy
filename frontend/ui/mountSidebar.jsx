@@ -2,7 +2,10 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { View } from 'react-native';
 import { mountRoot } from '../settings/root';
 import { Icon } from './Icon';
+import { createRemoteLibraryActions } from '../../expo/app/data/libraryTransportCore';
+import { createWebRequest } from './webRequest.web';
 import { Sidebar } from './Sidebar';
+import { useSidebarEdge } from './useSidebarEdge.web';
 import { markCurrentSavedViews } from './savedViewHref.mjs';
 import { rootStyle } from './rootStyle.web';
 
@@ -83,7 +86,6 @@ const readOpen = key => {
 const writeOpen = (key, open) => {
   try { localStorage.setItem(`floppy:saved-views-open:${key}`, open ? '1' : '0'); } catch { /* Same. */ }
 };
-const format = (template, name) => (template || '').replace('%(name)s', name);
 
 function submitForm(action, fields) {
   if (!action) return;
@@ -174,9 +176,6 @@ function readPins() {
     return { nav: data?.nav || [], lists: data?.lists || [] };
   } catch { return { nav: [], lists: [] }; }
 }
-
-// Lets sidebar.css lift the row-options layer above the phone drawer.
-const MENU_LAYER_PROPS = { dataSet: { menuDropdown: '1' } };
 
 function SidebarView({ host, props }) {
   const palette = usePalette();
@@ -277,13 +276,12 @@ function SidebarView({ host, props }) {
 
   const renderIcon = useCallback(spec => <Icon spec={spec} />, []);
 
-  const onDeleteView = useCallback(view => {
-    if (!window.confirm(format(props.labels.confirmDelete, view.name))) return;
-    submitForm(view.deleteUrl, {
-      csrfmiddlewaretoken: props.csrfToken,
-      next: props.currentUrl,
-    });
-  }, [props]);
+  const onDeleteView = useCallback(async view => {
+    const actions = createRemoteLibraryActions(createWebRequest({ csrfToken: props.csrfToken }));
+    await actions.deleteSavedView(view);
+    // Refresh the server-rendered page and its fallback at the current (possibly boosted) URL.
+    window.location.reload();
+  }, [props.csrfToken]);
 
   const onFinishReorder = useCallback((key, views) => {
     reorderViews(props.reorderUrl, props.csrfToken, key, views.map(view => view.id));
@@ -299,14 +297,16 @@ function SidebarView({ host, props }) {
     if (item?.href) window.location.assign(item.href);
   }, []);
 
+  const edge = useSidebarEdge(host, props.labels.resize);
+
   return <React.Fragment>
     <MobileState host={host} />
     <HtmxBridge host={host} />
-    <Sidebar model={model} pins={pinModel} palette={palette} labels={props.labels}
+    <Sidebar edge={edge} model={model} pins={pinModel} palette={palette} labels={props.labels}
       renderIcon={renderIcon} rowActions={finePointer ? 'hover' : 'always'} enableSortable={enableSortable}
       onNavigate={onNavigate} onToggleGroup={writeOpen} onToggleLists={open => writeOpen('lists', open)}
       onUnpinList={unpinList} onDeleteView={onDeleteView} onFinishReorder={onFinishReorder}
-      onLogout={onLogout} menuLayerProps={MENU_LAYER_PROPS} />
+      onLogout={onLogout} />
   </React.Fragment>;
 }
 

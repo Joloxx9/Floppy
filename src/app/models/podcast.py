@@ -39,6 +39,9 @@ class PodcastShow(models.Model):
     )
     language = models.CharField(max_length=10, blank=True, default="")
     genres = models.JSONField(default=list, blank=True)
+    # When the feed's categories were last read to fill empty genres, so a feed
+    # that names none is not fetched again every run.
+    genres_checked_at = models.DateTimeField(null=True, blank=True)
     rss_feed_url = models.URLField(
         blank=True, default="", help_text="RSS feed URL for fetching full episode list"
     )
@@ -396,3 +399,33 @@ class PodcastPlay(models.Model):
     def history_id(self):
         """Return the play id under the name those templates read."""
         return self.id
+
+
+class PodcastListenSession(models.Model):
+    """One sitting within a listen: when it was heard and for how long.
+
+    A ``PodcastPlay`` is a whole listen of an episode. A provider that says when
+    an episode was last heard lets each separate stretch of it be kept, so
+    History and Statistics show the morning and the evening rather than one
+    finish time. Plays without sittings are unaffected.
+    """
+
+    play = models.ForeignKey(
+        PodcastPlay,
+        on_delete=models.CASCADE,
+        related_name="sittings",
+    )
+    started_at = models.DateTimeField()
+    ended_at = models.DateTimeField()
+    seconds = models.PositiveIntegerField(help_text="Audio heard, in seconds.")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        """Meta options for PodcastListenSession."""
+
+        ordering = ["play", "ended_at"]
+        indexes = [models.Index(fields=["ended_at"], name="app_podsit_end_idx")]
+
+    def __str__(self):
+        """Return a description of the sitting."""
+        return f"{self.play} sitting ({self.ended_at})"

@@ -4,6 +4,7 @@
 import { metadataFieldRequest, resolveFloppyActionPath } from '../../../frontend/ui/floppyIdentity.js';
 import { getActiveAuthSession } from './authSession';
 import { notifyPlaybackChanged } from './playbackTransport';
+import { personalMediaRequest, videoGamePath, videoGameRequest } from '../../../frontend/ui/detailSecondaryModel';
 import { formatUserDate, loadDatePreferences } from './userDate.js';
 import {
   activitySessionQuery,
@@ -26,6 +27,19 @@ function call(path, options) {
     return Promise.reject(new Error('Sign in to your Floppy server to load this page.'));
   }
   return session.request(path, options);
+}
+
+export function searchVideoGames(query) {
+  return call(`/api/v1/library/bulk/video-game/?q=${encodeURIComponent(query)}`);
+}
+
+export function changeVideoGame(video, mode, choice) {
+  return call(videoGamePath(video), videoGameRequest(mode, choice));
+}
+
+export function personalAction(action, source, data) {
+  const { path, options } = personalMediaRequest(action, source, data);
+  return call(path, options);
 }
 
 export function submitFloppyAction(path, payload) {
@@ -148,10 +162,10 @@ export async function loadCollectionEntries(identity) {
   const stats = payload?.stats;
   const counts = [];
   if (stats && identity.mediaType !== 'season' && identity.mediaType !== 'episode') {
-    counts.push({ label: 'COLLECTED SEASONS', value: collectedLine(stats.collected_seasons || 0, stats.total_seasons || 0) });
+    counts.push({ label: 'Seasons', value: collectedLine(stats.collected_seasons || 0, stats.total_seasons || 0) });
   }
   if (stats) {
-    counts.push({ label: 'COLLECTED EPISODES', value: collectedLine(stats.collected_episodes || 0, stats.total_episodes || 0) });
+    counts.push({ label: 'Episodes', value: collectedLine(stats.collected_episodes || 0, stats.total_episodes || 0) });
   }
   return {
     counts,
@@ -272,8 +286,10 @@ export async function loadActivityTimeline(identity) {
         id: String(entry.id),
         instance: entry.instance,
         date: entry.date,
+        time: entry.time,
         changes: entry.changes || [],
       })),
+      watches: day.watches || [],
     })),
     seasoned,
   };

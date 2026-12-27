@@ -387,6 +387,12 @@ def detail_section_attrs(user, family, zone, section, visibility_only=False):
         getattr(user, "detail_page_layouts", {}) if user.is_authenticated else {}
     )
     section_order = layouts.get(family, {}).get(zone, [])
+    if zone == "sidebar" and section == "personal_media":
+        if visibility_only:
+            return format_html('data-detail-section="{}"', section)
+        # The sidebar includes personal media immediately after Details in DOM order.
+        order = section_order.index("details") if "details" in section_order else -1
+        return format_html('data-detail-section="{}" style="order: {}"', section, order)
     if section not in section_order:
         return format_html('data-detail-section="{}" hidden', section)
     if visibility_only:
@@ -399,8 +405,10 @@ def detail_section_attrs(user, family, zone, section, visibility_only=False):
 
 
 @register.simple_tag
-def detail_layout_family(media_type):
+def detail_layout_family(media_type, music_detail_kind=""):
     """Map generic media types to their shared detail layout family."""
+    if music_detail_kind == "album":
+        return "music_album"
     if media_type in {"tv", "anime", "season"}:
         return "series"
     if media_type in {"game", "boardgame"}:
@@ -428,7 +436,13 @@ def time_format_display(format_value):
 @register.filter
 def user_uses_12_hour_format(user):
     """Return whether the user's time format preference is 12-hour."""
-    return getattr(user, "time_format", None) in (
+    preference = getattr(user, "time_format", None)
+    if preference == TimeFormatChoices.SYSTEM_DEFAULT:
+        # Match user_time_format in the active language. H and G are Django's
+        # 24-hour directives, while P (the English default) uses a 12-hour clock.
+        pattern = formats.get_format("TIME_FORMAT")
+        return "H" not in pattern and "G" not in pattern
+    return preference in (
         TimeFormatChoices.H_MM_AMPM,
         TimeFormatChoices.HH_MM_AMPM,
     )

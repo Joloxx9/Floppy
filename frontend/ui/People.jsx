@@ -18,34 +18,22 @@ import { Icon } from './Icon';
 import { MediaCard } from './MediaCard';
 import { actionIcons } from './actionIcons';
 import { creditCardModel, personCardModel } from './cardModels';
+import { themePalette } from './themePalette';
 
 // Shared person, studio, credit, gallery and medium-extra presentation. Values
 // arrive already shaped by the server or feature adapter; these components
 // never parse URLs, own permissions or fetch provider data.
 
-const DEFAULT_PALETTE = {
-  background: '#18181b',
-  surface: '#27272a',
-  surfaceStrong: '#3f3f46',
-  surfaceMuted: '#52525b',
-  border: '#3f3f46',
-  text: '#fafafa',
-  textSecondary: '#d4d4d8',
-  textMuted: '#a1a1aa',
-  accent: '#6366f1',
-  accentStrong: '#4f46e5',
-  accentContrast: '#ffffff',
-  link: '#818cf8',
-  star: '#facc15',
-  warning: '#f59e0b',
-  success: '#10b981',
-  overlay: 'rgba(0, 0, 0, 0.55)',
+const DEFAULT_PALETTE = themePalette([
+  'background', 'surface', 'surfaceStrong', 'surfaceMuted', 'border', 'text', 'textSecondary', 'textMuted',
+  'accent', 'accentStrong', 'accentContrast:onAccentStrong', 'link', 'star', 'warning', 'success', 'overlay',
+  'placeholder',
+], {
   chipBackground: 'rgba(24, 24, 27, 0.92)',
   chipText: '#ffffff',
-  placeholder: '#3f3f46',
   radius: 10,
   radiusSmall: 6,
-};
+});
 
 const DEFAULT_LABELS = {
   showMore: 'Show more',
@@ -178,14 +166,7 @@ export function StudioHero({
 
   const website = studio.websiteUrl && onOpenWebsite
     ? <Button label={studio.websiteLabel || copy.visitWebsite} tone={hideArtwork ? 'surface' : 'primary'}
-      width={hideArtwork ? 'auto' : 'full'} onPress={() => onOpenWebsite(studio.websiteUrl)}
-      palette={hideArtwork ? {
-        radius: colors.radiusSmall,
-        surfaceStrong: colors.surfaceStrong,
-        surfaceMuted: colors.surfaceMuted,
-        text: colors.text,
-        border: colors.border,
-      } : { radius: colors.radiusSmall }} />
+      width={hideArtwork ? 'auto' : 'full'} onPress={() => onOpenWebsite(studio.websiteUrl)} />
     : null;
   return <View style={[styles.hero, wide && !hideArtwork && styles.heroWide]}>
     {hideArtwork ? null : <View style={[styles.heroMedia, wide && styles.heroMediaWide]}>
@@ -240,6 +221,14 @@ export function CreditCard({ entry = {}, palette, onOpen }) {
   const colors = mergePalette(palette);
   return <MediaCard variant="grid" model={creditCardModel(entry)} palette={peoplePalette(colors)} width="100%"
     onOpen={onOpen ? () => onOpen(entry) : undefined} />;
+}
+
+export function PersonalMediaList({ items = [], palette, variant, onOpen }) {
+  if (!items.length) return null;
+  return <RowGroup title="Personal Media" palette={palette} variant={variant}>
+    {items.map(item => <GroupedRow key={item.association_id} label={item.title} detail={item.channel}
+      palette={palette} onPress={onOpen ? () => onOpen(item) : undefined} chevron={!!onOpen} />)}
+  </RowGroup>;
 }
 
 export function MediaGallery({ items = [], labels, palette, onPlay, onOpenLightbox }) {
@@ -389,14 +378,17 @@ export function MediumExtras({
       const { pending } = youtubeWatch;
       const watched = youtubeWatch.seconds ? youtubeWatch.hoursLabel
         : pending ? copy.youtubeCalculating : copy.youtubeTimeUnavailable;
-      const channels = (youtubeWatch.channels || []).filter(channel => channel.seconds > 0)
+      const channels = (youtubeWatch.channels || []).filter(channel => channel.name)
         .map(channel => {
           const minutes = Math.floor(channel.seconds / 60);
           const hours = Math.floor(minutes / 60);
           const duration = minutes
             ? `${hours ? `${hours}h ` : ''}${minutes % 60}m`
             : `${channel.seconds}s`;
-          return { key: channel.name, label: channel.name, value: `${duration} · ${channel.percent}%` };
+          const time = !channel.seconds && channel.videos_without_time ? copy.youtubeTimeUnavailable : duration;
+          const count = channel.video_count;
+          return { key: channel.name, label: channel.name, swatch: false,
+            value: [count != null ? `${count} ${count === 1 ? 'video' : 'videos'}` : '', time].filter(Boolean).join(' · ') };
         });
       // The Collection Summary's disclosure: the total stays visible, the channel split opens inline.
       if (channels.length) {
